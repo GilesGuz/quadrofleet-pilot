@@ -2,6 +2,7 @@ package com.quadrofleet.service;
 
 import com.quadrofleet.ConfigLoader;
 import com.quadrofleet.model.FlightConfig;
+import com.quadrofleet.helper.HealthMonitor;
 import systems.beep.crossfire.ChannelBuilder;
 import systems.beep.crossfire.frame.ChannelsFrame;
 import systems.beep.crossfire.frame.sub.Address;
@@ -18,24 +19,41 @@ public class FrameSenderService {
     private final Logger logger = Logger.getLogger(FrameSenderService.class.getName());
 
     private Thread thread;
+
+    // Config (validated)
     private final String udpTargetIp;
-    private final String udpTargetPort;
-    private final int interval;
+    private final int udpTargetPort;
+    private final int intervalMs;
+
+    private InetAddress targetAddress;
     
     private DatagramSocket socket;
     private volatile boolean running = false;
 
     public FrameSenderService() {
-        udpTargetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
-        udpTargetPort = ConfigLoader.getInstance().getProperty("controller.stream.target.port");
-        interval = ConfigLoader.getInstance().getPropertyAsInteger("controller.stream.target.interval");
+        ConfigLoader cfg = ConfigLoader.getInstance();
+        udpTargetIp = cfg.getProperty("controller.stream.target.ip");
+
+        // Fail closed: defaults that keep the process alive but clearly signal misconfig.
+        int port = cfg.getIntClamped("controller.stream.target.port", 0, 1, 65535);
+        udpTargetPort = port;
+
+        // Control link should be snappy but stable; clamp to avoid 0ms busy-loops.
+        intervalMs = cfg.getIntClamped("controller.stream.target.interval", 50, 10, 1000);
     }
 
     public void start() {
         if (running) return;
+
+        if (!validateConfig()) {
+            logger.severe("FrameSenderService not started due to invalid config.");
+            return;
+        }
+
         running = true;
         initSocket();
-        thread = new Thread(this::sendChannelsFrame);
+        thread = new Thread(this::sendChannelsFrame, "quadrofleet-control-tx");
+        thread.setDaemon(true);
         thread.start();
     }
 
@@ -46,17 +64,20 @@ public class FrameSenderService {
         }
         if (thread != null) {
             thread.interrupt();
+            try {
+                thread.join(1500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
     private void sendChannelsFrame() {
+        long next = System.nanoTime();
+        final long periodNanos = intervalMs * 1_000_000L;
+
         while (running) {
             try {
-                if (FlightConfigService.getInstance() == null) {
-                   Thread.sleep(100);
-                   continue;
-                }
-
                 byte[] channelsFrame = ChannelsFrame.builder()
                         .setAddress(Address.FLIGHT_CONTROLLER)
                         .setChannels(generateChannelsByFlightConfig(FlightConfigService.getInstance().getFlightConfig()))
@@ -64,13 +85,27 @@ public class FrameSenderService {
 
                 sendUdpPacket(channelsFrame);
 
-                Thread.sleep(interval);
+                next += periodNanos;
+                long sleepNanos = next - System.nanoTime();
+                if (sleepNanos > 0) {
+                    Thread.sleep(sleepNanos / 1_000_000L, (int) (sleepNanos % 1_000_000L));
+                } else {
+                    // If we fell behind, reset schedule to now (prevents drift spirals).
+                    next = System.nanoTime();
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             } catch (Exception e) {
                 if (!running) break;
                 logger.severe("Error in sender loop: " + e.getMessage());
+                // Small backoff so a persistent failure doesn't spin the CPU.
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
         }
     }
@@ -111,9 +146,20 @@ public class FrameSenderService {
     private void initSocket() {
         try {
             socket = new DatagramSocket();
-            logger.info("UDP sender initialized: " + udpTargetIp + ":" + udpTargetPort + " with interval " + interval + "ms");
+            // Best-effort: increase outbound buffer to reduce packet drops under transient load.
+            try {
+                socket.setSendBufferSize(1 << 20);
+            } catch (Exception ignored) {
+            }
+
+            // Resolve once; if the address changes at runtime, sendUdpPacket() will re-resolve on failure.
+            targetAddress = InetAddress.getByName(udpTargetIp);
+
+            logger.info("UDP sender initialized: " + udpTargetIp + ":" + udpTargetPort + " with interval " + intervalMs + "ms");
         } catch (SocketException e) {
             logger.severe(e.getMessage());
+        } catch (Exception e) {
+            logger.severe("Failed to resolve target address: " + e.getMessage());
         }
     }
 
@@ -127,11 +173,31 @@ public class FrameSenderService {
             socket.send(new DatagramPacket(
                     data,
                     data.length,
-                    InetAddress.getByName(udpTargetIp),
-                    Integer.parseInt(udpTargetPort)
+                    targetAddress,
+                    udpTargetPort
             ));
+            HealthMonitor.markControlSend();
         } catch (Exception e) {
-            if (running) logger.severe(e.getMessage());
+            if (running) {
+                logger.severe("UDP send failed: " + e.getMessage());
+                // If DNS / routing changes (rare, but possible with some 4G setups), try to re-resolve.
+                try {
+                    targetAddress = InetAddress.getByName(udpTargetIp);
+                } catch (Exception ignored) {
+                }
+            }
         }
+    }
+
+    private boolean validateConfig() {
+        if (udpTargetIp == null || udpTargetIp.trim().isEmpty()) {
+            logger.severe("Missing controller.stream.target.ip");
+            return false;
+        }
+        if (udpTargetPort <= 0 || udpTargetPort > 65535) {
+            logger.severe("Invalid controller.stream.target.port: " + udpTargetPort);
+            return false;
+        }
+        return true;
     }
 }

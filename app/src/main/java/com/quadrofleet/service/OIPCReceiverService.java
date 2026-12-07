@@ -1,10 +1,12 @@
 package com.quadrofleet.service;
 
 import com.quadrofleet.ConfigLoader;
+import com.quadrofleet.helper.HealthMonitor;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.util.Arrays;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
@@ -22,14 +24,16 @@ public class OIPCReceiverService {
     private final int interval;
 
     public OIPCReceiverService() {
-        udpLocalPort = ConfigLoader.getInstance().getPropertyAsInteger("oipc.stream.receiver.port");
-        interval = ConfigLoader.getInstance().getPropertyAsInteger("oipc.stream.receiver.interval");
+        ConfigLoader cfg = ConfigLoader.getInstance();
+        udpLocalPort = cfg.getIntClamped("oipc.stream.receiver.port", 12000, 1, 65535);
+        interval = cfg.getIntClamped("oipc.stream.receiver.interval", 500, 50, 5000);
     }
 
     public void start() {
         if (running) return;
         running = true;
-        thread = new Thread(this::telemetryReceivingProcessing);
+        thread = new Thread(this::telemetryReceivingProcessing, "quadrofleet-oipc-rx");
+        thread.setDaemon(true);
         thread.start();
     }
 
@@ -40,12 +44,23 @@ public class OIPCReceiverService {
         }
         if (thread != null) {
             thread.interrupt();
+            try {
+                thread.join(1500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
     private void telemetryReceivingProcessing() {
         try {
             socket = new DatagramSocket(udpLocalPort, InetAddress.getByName("0.0.0.0"));
+            try {
+                socket.setReceiveBufferSize(1 << 20);
+            } catch (Exception ignored) {
+            }
+            // Use SO_TIMEOUT so we can re-check `running` periodically.
+            socket.setSoTimeout(Math.max(100, interval));
             
             String targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
             
@@ -63,9 +78,11 @@ public class OIPCReceiverService {
                         continue;
                     }
 
-                    processTelemetry(Arrays.copyOf(packet.getData(), packet.getLength()));
+                    HealthMonitor.markOipcPacket();
 
-                    Thread.sleep(interval);
+                    processTelemetry(Arrays.copyOf(packet.getData(), packet.getLength()));
+                } catch (SocketTimeoutException timeout) {
+                    // Normal: allows the loop to re-check `running` periodically.
                 } catch (Exception e) {
                     if (!running) break;
                     logger.severe("Error OIPC loop: " + e.getMessage());
@@ -84,10 +101,11 @@ public class OIPCReceiverService {
         String telemetry = new String(bytes);
 
         if (telemetry.contains("RSSI")) {
-            Pattern pattern = Pattern.compile("Temp: (\\d+) C, R: (\\d+) KB/s, T: (\\d+) KB/s, RSSI: (\\d+), SNR: (\\d+)\\n");
+            // Be tolerant of optional whitespace/newlines or extra text.
+            Pattern pattern = Pattern.compile("Temp:\\s*(\\d+)\\s*C,\\s*R:\\s*(\\d+)\\s*KB/s,\\s*T:\\s*(\\d+)\\s*KB/s,\\s*RSSI:\\s*(\\d+),\\s*SNR:\\s*(\\d+)");
             Matcher matcher = pattern.matcher(telemetry);
 
-            if (matcher.matches()) {
+            if (matcher.find()) {
                 int temperature = Integer.parseInt(matcher.group(1));
                 int rxSpeed = Integer.parseInt(matcher.group(2));
                 int txSpeed = Integer.parseInt(matcher.group(3));

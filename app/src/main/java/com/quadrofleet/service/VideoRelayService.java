@@ -1,11 +1,12 @@
 package com.quadrofleet.service;
 
 import com.quadrofleet.ConfigLoader;
+import com.quadrofleet.helper.HealthMonitor;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
-import java.util.Arrays;
+import java.net.SocketTimeoutException;
 import java.util.logging.Logger;
 
 public class VideoRelayService {
@@ -23,7 +24,8 @@ public class VideoRelayService {
     public void start() {
         if (running) return;
         running = true;
-        thread = new Thread(this::relayLoop);
+        thread = new Thread(this::relayLoop, "quadrofleet-video-relay");
+        thread.setDaemon(true);
         thread.start();
     }
 
@@ -37,15 +39,31 @@ public class VideoRelayService {
         }
         if (thread != null) {
             thread.interrupt();
+            try {
+                thread.join(1500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
     private void relayLoop() {
         try {
             receiverSocket = new DatagramSocket(externalPort, InetAddress.getByName("0.0.0.0"));
+            // Reduce packet drops under load (best-effort; OS may clamp).
+            try {
+                receiverSocket.setReceiveBufferSize(4 << 20);
+            } catch (Exception ignored) {
+            }
+            receiverSocket.setSoTimeout(250);
             senderSocket = new DatagramSocket();
+            try {
+                senderSocket.setSendBufferSize(4 << 20);
+            } catch (Exception ignored) {
+            }
 
             String targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
+            long lastIpRefresh = System.currentTimeMillis();
             InetAddress localHost = InetAddress.getByName("127.0.0.1");
 
             logger.info("Video Relay started. Listening on " + externalPort + ", forwarding allowed IP (" + targetIp + ") to local " + INTERNAL_PORT);
@@ -55,6 +73,11 @@ public class VideoRelayService {
 
             while (running) {
                 try {
+                    long now = System.currentTimeMillis();
+                    if (now - lastIpRefresh >= 1000) {
+                        targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
+                        lastIpRefresh = now;
+                    }
                     receiverSocket.receive(packet);
                     String senderIp = packet.getAddress().getHostAddress();
                     if (targetIp != null && !targetIp.equals(senderIp)) {
@@ -67,9 +90,12 @@ public class VideoRelayService {
                             INTERNAL_PORT
                     );
                     senderSocket.send(relayPacket);
-
+                    HealthMonitor.markVideoRelayPacket();
+                } catch (SocketTimeoutException timeout) {
+                    // Normal: allows periodic stop() checks.
                 } catch (Exception e) {
                     if (!running) break;
+                    logger.warning("Video relay loop error: " + e.getMessage());
                 }
             }
         } catch (Exception e) {

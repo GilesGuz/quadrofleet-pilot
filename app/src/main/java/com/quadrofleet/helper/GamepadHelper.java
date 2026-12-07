@@ -7,6 +7,7 @@ import io.github.libsdl4j.api.gamecontroller.SDL_GameController;
 import io.github.libsdl4j.api.gamecontroller.SDL_GameControllerButton;
 
 import java.util.Arrays;
+import java.util.Optional;
 
 import static io.github.libsdl4j.api.gamecontroller.SdlGamecontroller.SDL_GameControllerGetButton;
 
@@ -158,6 +159,72 @@ public class GamepadHelper {
                 point.getLatitude(),
                 point.getLongitude()
         ));
+    }
+
+    /**
+     * Returns the first configured Home (type "H") map point, if present.
+     */
+    public static Optional<MapPoint> getHomePoint() {
+        return FlightConfigService.getInstance().getFlightConfig().getMapPoints().stream()
+                .filter(MapPoint::isHome)
+                .findFirst();
+    }
+
+    /**
+     * Calculates distance in meters from current aircraft position to Home.
+     * Returns 0 if Home is not configured or GPS position is unavailable.
+     */
+    public static long getHomeDistanceMeters() {
+        double lat = FlightConfigService.getInstance().getFlightStatus().getLatitude();
+        double lon = FlightConfigService.getInstance().getFlightStatus().getLongitude();
+        if (lat == 0 && lon == 0) {
+            return 0;
+        }
+
+        return getHomePoint()
+                .map(p -> Math.round(haversineDistance(lat, lon, p.getLatitude(), p.getLongitude())))
+                .orElse(0L);
+    }
+
+    /**
+     * Calculates bearing in degrees (0..359) from current aircraft position to Home.
+     * Returns 0 if Home is not configured or GPS position is unavailable.
+     */
+    public static int getHomeBearingDeg() {
+        double lat = FlightConfigService.getInstance().getFlightStatus().getLatitude();
+        double lon = FlightConfigService.getInstance().getFlightStatus().getLongitude();
+        if (lat == 0 && lon == 0) {
+            return 0;
+        }
+
+        return getHomePoint()
+                .map(p -> {
+                    long b = calculateAngle(lat, lon, p.getLatitude(), p.getLongitude());
+                    int norm = (int) Math.floorMod(b, 360);
+                    return norm;
+                })
+                .orElse(0);
+    }
+
+    /**
+     * Simple 8-way arrow indicating where the target is relative to current heading.
+     * Uses unicode arrows to keep rendering lightweight.
+     */
+    public static String bearingArrow(double headingDeg, double targetBearingDeg) {
+        double offset = calculateOffset(headingDeg, targetBearingDeg); // [-180, 180)
+        double a = Math.abs(offset);
+
+        if (a < 15) return "↑";            // ahead
+        if (a > 165) return "↓";           // behind
+        if (offset > 0) {
+            if (a < 60) return "↗";
+            if (a < 120) return "→";
+            return "↘";
+        } else {
+            if (a < 60) return "↖";
+            if (a < 120) return "←";
+            return "↙";
+        }
     }
 
     public static String generateCompassDirections(double degrees) {

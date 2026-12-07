@@ -1,0 +1,6 @@
+// Root project helper so "gradlew run" works from the repository root.
+// We intentionally keep this minimal to avoid changing app behavior.
+
+tasks.register('run') {
+    dependsOn(':app:run')
+}

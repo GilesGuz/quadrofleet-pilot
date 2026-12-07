@@ -11,7 +11,7 @@ if errorlevel 1 (
 )
 
 echo Starting QuadroFleet Operator...
-"%~dp0gradlew.bat" run
+"%~dp0gradlew.bat" :app:run
 
 endlocal
 pause

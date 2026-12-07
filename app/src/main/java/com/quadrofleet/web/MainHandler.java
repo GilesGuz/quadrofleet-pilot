@@ -1,185 +1,137 @@
 package com.quadrofleet.web;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.quadrofleet.helper.HealthMonitor;
 import com.quadrofleet.model.map.MapPointList;
 import com.quadrofleet.service.FlightConfigService;
-import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpStatus;
-import org.eclipse.jetty.io.Content;
-import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.Request;
-import org.eclipse.jetty.server.Response;
-import org.eclipse.jetty.util.Callback;
+import org.eclipse.jetty.server.handler.AbstractHandler;
+
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
-import java.util.concurrent.CompletableFuture;
 
-public class MainHandler extends Handler.Abstract {
+public class MainHandler extends AbstractHandler {
 
-    private static boolean indexPage(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/map.html")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "text/html");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getFavicon(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/favicon.ico")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/x-icon");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getDroneIconPng(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/img/drone-icon.png")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/png");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getTargetIconPng(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/img/target-icon.png")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/png");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getHomeIconPng(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/img/home-icon.png")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/png");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean styleCss(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/css/style.css")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "text/css");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean jsScript(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/js/script.js")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "text/javascript");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getTelemetry(Response response, Callback callback) {
-
-        String data;
-
-        try {
-            data = FlightConfigService.getInstance().getJSONFlightStatus();
-        } catch (JsonProcessingException e) {
-            data = "JsonProcessingException: " + e.getMessage();
-        }
-
-        ByteBuffer content = ByteBuffer.wrap(data.getBytes(StandardCharsets.UTF_8));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean updateMapPointList(Request request, Response response, Callback callback) {
-        CompletableFuture<String> completable = Content.Source.asStringAsync(request, StandardCharsets.UTF_8);
-
-        completable.whenComplete((requestContent, failure) ->
-        {
-            if (failure == null) {
-                String data = new String(requestContent.getBytes(StandardCharsets.UTF_8));
-
-                try {
-                    MapPointList mapPoint = FlightConfigService.getInstance().getObjectMapper().readValue(data, MapPointList.class);
-
-                    FlightConfigService.getInstance().getFlightConfig().getMapPoints().clear();
-                    FlightConfigService.getInstance().getFlightConfig().getMapPoints().addAll(mapPoint.getPoints());
-                } catch (JsonProcessingException e) {
-                    //
-                }
-
-                ByteBuffer content = ByteBuffer.wrap("{\"status\": \"OK\"}".getBytes(StandardCharsets.UTF_8));
-                response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json");
-                response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-                response.setStatus(HttpStatus.OK_200);
-                response.write(true, content, callback);
-
-                callback.succeeded();
-            } else {
-                callback.failed(failure);
+    private static byte[] loadResource(String path) throws IOException {
+        // Resources are packaged under src/main/resources
+        try (InputStream in = MainHandler.class.getClassLoader().getResourceAsStream(path)) {
+            if (in == null) {
+                throw new IOException("Resource not found: " + path);
             }
-        });
-
-        return true;
+            return in.readAllBytes();
+        }
     }
 
-    private static boolean notFound(Response response, Callback callback) {
-        response.setStatus(HttpStatus.NOT_FOUND_404);
-        callback.succeeded();
-        return false;
+    private static void writeBytes(HttpServletResponse response, int status, String contentType, byte[] bytes) throws IOException {
+        response.setStatus(status);
+        response.setContentType(contentType);
+        response.setContentLength(bytes.length);
+        response.getOutputStream().write(bytes);
+    }
+
+    private static void writeText(HttpServletResponse response, int status, String contentType, String text) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        writeBytes(response, status, contentType + "; charset=utf-8", bytes);
+    }
+
+    private static String readRequestBody(HttpServletRequest request) throws IOException {
+        return new String(request.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     }
 
     @Override
-    public boolean handle(Request request, Response response, Callback callback) throws Exception {
-        return switch (request.getHttpURI().getPath()) {
-            case "/" -> indexPage(response, callback);
-            case "/telemetry" -> getTelemetry(response, callback);
-            case "/map-points" -> updateMapPointList(request, response, callback);
+    public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response)
+            throws IOException, ServletException {
 
-            case "/img/favicon.ico" -> getFavicon(response, callback);
-            case "/img/drone-icon.png" -> getDroneIconPng(response, callback);
-            case "/img/target-icon.png" -> getTargetIconPng(response, callback);
-            case "/img/home-icon.png" -> getHomeIconPng(response, callback);
+        String path = request.getRequestURI();
+        try {
+            switch (path) {
+                case "/":
+                    writeBytes(response, HttpStatus.OK_200, "text/html", loadResource("web/map.html"));
+                    baseRequest.setHandled(true);
+                    return;
 
-            case "/css/style.css" -> styleCss(response, callback);
-            case "/js/script.js" -> jsScript(response, callback);
+                case "/telemetry": {
+                    String data;
+                    try {
+                        data = FlightConfigService.getInstance().getJSONFlightStatus();
+                    } catch (JsonProcessingException e) {
+                        data = "{\"error\":\"JsonProcessingException\",\"message\":\"" + e.getMessage() + "\"}";
+                    }
+                    writeText(response, HttpStatus.OK_200, "application/json", data);
+                    baseRequest.setHandled(true);
+                    return;
+                }
 
-            default -> notFound(response, callback);
-        };
+                case "/health":
+                    writeText(response, HttpStatus.OK_200, "application/json", HealthMonitor.toJson());
+                    baseRequest.setHandled(true);
+                    return;
+
+                case "/map-points": {
+                    // Accept JSON body with MapPointList and update config
+                    try {
+                        String body = readRequestBody(request);
+                        MapPointList mapPoint = FlightConfigService.getInstance()
+                                .getObjectMapper()
+                                .readValue(body, MapPointList.class);
+
+                        FlightConfigService.getInstance().getFlightConfig().getMapPoints().clear();
+                        FlightConfigService.getInstance().getFlightConfig().getMapPoints().addAll(mapPoint.getPoints());
+
+                        writeText(response, HttpStatus.OK_200, "application/json", "{\"status\":\"OK\"}");
+                    } catch (Exception e) {
+                        writeText(response, HttpStatus.BAD_REQUEST_400, "application/json",
+                                "{\"status\":\"ERROR\",\"message\":\"" + e.getMessage().replace("\"", "'") + "\"}");
+                    }
+                    baseRequest.setHandled(true);
+                    return;
+                }
+
+                case "/img/favicon.ico":
+                    writeBytes(response, HttpStatus.OK_200, "image/x-icon", loadResource("web/favicon.ico"));
+                    baseRequest.setHandled(true);
+                    return;
+
+                case "/img/drone-icon.png":
+                    writeBytes(response, HttpStatus.OK_200, "image/png", loadResource("web/img/drone-icon.png"));
+                    baseRequest.setHandled(true);
+                    return;
+
+                case "/img/target-icon.png":
+                    writeBytes(response, HttpStatus.OK_200, "image/png", loadResource("web/img/target-icon.png"));
+                    baseRequest.setHandled(true);
+                    return;
+
+                case "/img/home-icon.png":
+                    writeBytes(response, HttpStatus.OK_200, "image/png", loadResource("web/img/home-icon.png"));
+                    baseRequest.setHandled(true);
+                    return;
+
+                case "/css/style.css":
+                    writeBytes(response, HttpStatus.OK_200, "text/css", loadResource("web/css/style.css"));
+                    baseRequest.setHandled(true);
+                    return;
+
+                case "/js/script.js":
+                    writeBytes(response, HttpStatus.OK_200, "text/javascript", loadResource("web/js/script.js"));
+                    baseRequest.setHandled(true);
+                    return;
+
+                default:
+                    response.setStatus(HttpStatus.NOT_FOUND_404);
+                    baseRequest.setHandled(true);
+            }
+        } catch (IOException e) {
+            // Resource missing or IO issue
+            writeText(response, HttpStatus.INTERNAL_SERVER_ERROR_500, "application/json",
+                    "{\"status\":\"ERROR\",\"message\":\"" + e.getMessage().replace("\"", "'") + "\"}");
+            baseRequest.setHandled(true);
+        }
     }
-
 }

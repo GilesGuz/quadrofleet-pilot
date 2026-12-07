@@ -1,6 +1,7 @@
 package com.quadrofleet.service;
 
 import com.quadrofleet.ConfigLoader;
+import com.quadrofleet.helper.HealthMonitor;
 import systems.beep.crossfire.frame.AttitudeFrame;
 import systems.beep.crossfire.frame.BatteryFrame;
 import systems.beep.crossfire.frame.CRSFFrame;
@@ -12,6 +13,7 @@ import systems.beep.processor.IFrameProcessor;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.util.Arrays;
 import java.util.logging.Logger;
 
@@ -28,14 +30,16 @@ public class FrameReceiverService {
     private final int interval;
 
     public FrameReceiverService() {
-        udpLocalPort = ConfigLoader.getInstance().getPropertyAsInteger("telemetry.stream.receiver.port");
-        interval = ConfigLoader.getInstance().getPropertyAsInteger("telemetry.stream.receiver.interval");
+        ConfigLoader cfg = ConfigLoader.getInstance();
+        udpLocalPort = cfg.getIntClamped("telemetry.stream.receiver.port", 11000, 1, 65535);
+        interval = cfg.getIntClamped("telemetry.stream.receiver.interval", 200, 10, 2000);
     }
 
     public void start() {
         if (running) return;
         running = true;
-        thread = new Thread(this::frameReceivingProcessing);
+        thread = new Thread(this::frameReceivingProcessing, "quadrofleet-telemetry-rx");
+        thread.setDaemon(true);
         thread.start();
     }
 
@@ -46,12 +50,24 @@ public class FrameReceiverService {
         }
         if (thread != null) {
             thread.interrupt();
+            try {
+                thread.join(1500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
     private void frameReceivingProcessing() {
         try {
             socket = new DatagramSocket(udpLocalPort, InetAddress.getByName("0.0.0.0"));
+            try {
+                socket.setReceiveBufferSize(1 << 20);
+            } catch (Exception ignored) {
+            }
+            // Use SO_TIMEOUT as a polling mechanism so stop() doesn't have to wait forever.
+            // NOTE: Do NOT sleep after receive(); that only adds latency and can backlog UDP packets.
+            socket.setSoTimeout(Math.max(100, interval));
             String targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
             
             logger.info("Telemetry UDP receiver started on port " + udpLocalPort + ". Filtering for IP: " + targetIp);
@@ -68,14 +84,16 @@ public class FrameReceiverService {
                         continue;
                     }
 
+                    HealthMonitor.markTelemetryPacket();
+
                     frameProcessor.processData(Arrays.copyOf(packet.getData(), packet.getLength()), frame -> {
                         processFrame(frame);
                         if (frame.isTelemetry()) {
                             FlightConfigService.getInstance().getFlightStatus().setNowLastPacket();
                         }
                     });
-
-                    Thread.sleep(interval);
+                } catch (SocketTimeoutException timeout) {
+                    // Normal: allows the loop to re-check `running` periodically.
                 } catch (Exception e) {
                     if (!running) break; 
                     logger.severe("Error in processing loop: " + e.getMessage());

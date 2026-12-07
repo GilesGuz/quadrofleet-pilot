@@ -28,8 +28,34 @@ public class ConfigLoader {
     }
 
     public Integer getPropertyAsInteger(String key) {
+        // Backwards-compatible: keep the same signature, but be safer.
+        return getInt(key, 0);
+    }
+
+    /**
+     * Parse an integer property with a default.
+     * This avoids NumberFormatException crashes and makes missing keys explicit.
+     */
+    public int getInt(String key, int defaultValue) {
         String val = properties.getProperty(key);
-        return val != null ? Integer.valueOf(val) : 0; 
+        if (val == null || val.trim().isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(val.trim());
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    /**
+     * Parse an integer property and clamp to a range.
+     */
+    public int getIntClamped(String key, int defaultValue, int minInclusive, int maxInclusive) {
+        int v = getInt(key, defaultValue);
+        if (v < minInclusive) return minInclusive;
+        if (v > maxInclusive) return maxInclusive;
+        return v;
     }
     public void setProperty(String key, String value) {
         properties.setProperty(key, value);

@@ -39,6 +39,7 @@ public class OSDService {
     private Label distanceIcon;
     private Label compassDirectionLabel;
     private Label compassTargetIcon;
+    private Label homeLabel;
     private Label batteryLabel;
 
     public OSDService() {
@@ -88,7 +89,23 @@ public class OSDService {
     }
 
     private static String generateGroundSpeedLabel() {
-        return "Speed: " + String.format(Locale.US, "%,.2fm/s", FlightConfigService.getInstance().getFlightStatus().getGroundSpeed());
+        double ms = FlightConfigService.getInstance().getFlightStatus().getGroundSpeed();
+        double kmh = ms * 3.6;
+        return "Speed: " + String.format(Locale.US, "%,.2fm/s  (%,.0fkm/h)", ms, kmh);
+    }
+
+    private static String generateHomeLabel() {
+        // Home is taken from the configured map point of type "H".
+        long distM = GamepadHelper.getHomeDistanceMeters();
+        if (distM <= 0) {
+            return "HOME: --";
+        }
+        int bearing = GamepadHelper.getHomeBearingDeg();
+        String arrow = GamepadHelper.bearingArrow(
+                FlightConfigService.getInstance().getFlightStatus().getYaw(),
+                bearing
+        );
+        return String.format(Locale.US, "HOME: %dm %s", distM, arrow);
     }
 
     private static String generatePitchRollLabel() {
@@ -161,6 +178,13 @@ public class OSDService {
         AnchorPane.setRightAnchor(compassTargetIcon, 0.0);
         compassTargetIcon.setAlignment(javafx.geometry.Pos.CENTER);
 
+        // Home distance + bearing arrow (relative to current yaw)
+        homeLabel = createLabel("18px");
+        AnchorPane.setTopAnchor(homeLabel, 55.0);
+        AnchorPane.setLeftAnchor(homeLabel, 0.0);
+        AnchorPane.setRightAnchor(homeLabel, 0.0);
+        homeLabel.setAlignment(javafx.geometry.Pos.CENTER);
+
         groundSpeedLabel = createLabel("");
         AnchorPane.setBottomAnchor(groundSpeedLabel, 10.0);
         AnchorPane.setLeftAnchor(groundSpeedLabel, 0.0);
@@ -189,7 +213,7 @@ public class OSDService {
                 dateTimeLabel, armedStatusLabel, flightModeLabel,
                 pitchLabel, batteryLabel, gpsLabel, gpsIcon,
                 compassDirectionLabel, compassTargetIcon, groundSpeedLabel,
-                altitudeLabel, distanceLabel, distanceIcon
+                homeLabel, altitudeLabel, distanceLabel, distanceIcon
         );
 
         StackPane rootStack = new StackPane();
@@ -240,6 +264,7 @@ public class OSDService {
                 distanceIcon.setText(generateDistanceIcons());
                 compassDirectionLabel.setText(generateCompassDirectionLabel());
                 compassTargetIcon.setText(generateCompassTargetIcons());
+                homeLabel.setText(generateHomeLabel());
                 batteryLabel.setText(generateBatteryGSMInfo());
             });
 

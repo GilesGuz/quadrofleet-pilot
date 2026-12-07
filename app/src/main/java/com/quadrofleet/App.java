@@ -1,6 +1,7 @@
 package com.quadrofleet;
 
 import com.quadrofleet.helper.Utils;
+import com.quadrofleet.helper.HealthMonitor;
 import com.quadrofleet.service.*;
 import com.quadrofleet.web.WebServerService;
 import javafx.application.Application;
@@ -20,6 +21,8 @@ import javafx.scene.paint.Color;
 import javafx.stage.Stage;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.freedesktop.gstreamer.*;
 import org.freedesktop.gstreamer.elements.AppSink;
@@ -36,6 +39,29 @@ public class App extends Application {
     private ImageView videoView;
     
     private WritableImage currentImage;
+
+    /**
+     * GStreamer callbacks do not run on the JavaFX Application Thread.
+     * We push the *latest* frame into an AtomicReference and render it on the FX thread.
+     * This avoids thread-safety issues and prevents runLater() queue explosions at high FPS.
+     */
+    private final AtomicReference<FrameData> latestFrame = new AtomicReference<>();
+    private final AtomicBoolean frameUpdateScheduled = new AtomicBoolean(false);
+
+    private static final class FrameData {
+        final int width;
+        final int height;
+        final byte[] bgra;
+
+        FrameData(int width, int height, byte[] bgra) {
+            this.width = width;
+            this.height = height;
+            this.bgra = bgra;
+        }
+    }
+
+    private volatile boolean connected = false;
+    private Thread healthThread;
 
     // Ссылки на сервисы
     private GamepadService gamepadService;
@@ -92,9 +118,15 @@ public class App extends Application {
         stage.setMinHeight(600);
         
         stage.show();
+
+        startHealthLoggingThread();
         
         stage.setOnCloseRequest(event -> {
             stopAllServices(); // Останавливаем всё перед выходом
+            connected = false;
+            if (webServerService != null) {
+                webServerService.stop();
+            }
             Platform.exit();
             System.exit(0);
         });
@@ -195,6 +227,7 @@ public class App extends Application {
 
     private void handleDisconnect() {
         stopAllServices(); // !!! ВОТ ЗДЕСЬ ВАЖНО !!!
+        connected = false;
         
         videoView.setImage(null);
         currentImage = null; 
@@ -222,6 +255,8 @@ public class App extends Application {
     ConfigLoader.getInstance().setProperty("gstreamer.pipeline", newPipeline);
 
     startServicesAndVideo();
+
+    connected = true;
 
     rootLayout.getChildren().remove(connectionLayer);
     if (!rootLayout.getChildren().contains(disconnectBtn)) {
@@ -281,13 +316,38 @@ public class App extends Application {
 
                 ByteBuffer bb = buffer.map(false);
                 if (bb != null) {
-                    if (currentImage == null || currentImage.getWidth() != width || currentImage.getHeight() != height) {
-                        currentImage = new WritableImage(width, height);
-                        Platform.runLater(() -> videoView.setImage(currentImage));
-                    }
-                    PixelWriter writer = currentImage.getPixelWriter();
-                    writer.setPixels(0, 0, width, height, PixelFormat.getByteBgraInstance(), bb, width * 4);
+                    // Copy frame bytes off the GStreamer thread.
+                    byte[] bgra = new byte[width * height * 4];
+                    bb.get(bgra);
+                    latestFrame.set(new FrameData(width, height, bgra));
                     buffer.unmap();
+
+                    // Render only the newest frame on the FX thread.
+                    if (frameUpdateScheduled.compareAndSet(false, true)) {
+                        Platform.runLater(() -> {
+                            try {
+                                FrameData frame = latestFrame.getAndSet(null);
+                                if (frame == null) return;
+
+                                if (currentImage == null
+                                        || currentImage.getWidth() != frame.width
+                                        || currentImage.getHeight() != frame.height) {
+                                    currentImage = new WritableImage(frame.width, frame.height);
+                                    videoView.setImage(currentImage);
+                                }
+
+                                PixelWriter writer = currentImage.getPixelWriter();
+                                writer.setPixels(
+                                        0, 0, frame.width, frame.height,
+                                        PixelFormat.getByteBgraInstance(),
+                                        frame.bgra, 0, frame.width * 4
+                                );
+                                HealthMonitor.markVideoFrame();
+                            } finally {
+                                frameUpdateScheduled.set(false);
+                            }
+                        });
+                    }
                 }
                 sample.dispose();
                 return FlowReturn.OK;
@@ -308,6 +368,47 @@ public class App extends Application {
         osdService.setView(videoView).setPane(videoLayer).start();
 
         pipeline.play();
+    }
+
+
+    private void startHealthLoggingThread() {
+        if (healthThread != null) return;
+        healthThread = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (!connected) continue;
+
+                long now = System.currentTimeMillis();
+                long vFrame = HealthMonitor.getLastVideoFrameMs();
+                long vUdp = HealthMonitor.getLastVideoRelayPacketMs();
+                long tel = HealthMonitor.getLastTelemetryPacketMs();
+                long oipc = HealthMonitor.getLastOipcPacketMs();
+                long ctl = HealthMonitor.getLastControlSendMs();
+
+                // Only log if we have ever seen a signal (timestamp != 0) and it's stale.
+                if (vFrame != 0 && now - vFrame > 3000) {
+                    System.err.println("[HEALTH] Video frames stale: " + (now - vFrame) + "ms since last frame");
+                }
+                if (vUdp != 0 && now - vUdp > 3000) {
+                    System.err.println("[HEALTH] Video UDP stale: " + (now - vUdp) + "ms since last relay packet");
+                }
+                if (tel != 0 && now - tel > 2000) {
+                    System.err.println("[HEALTH] Telemetry stale: " + (now - tel) + "ms since last packet");
+                }
+                if (oipc != 0 && now - oipc > 5000) {
+                    System.err.println("[HEALTH] OIPC stale: " + (now - oipc) + "ms since last packet");
+                }
+                if (ctl != 0 && now - ctl > 1000) {
+                    System.err.println("[HEALTH] Control TX stale: " + (now - ctl) + "ms since last send");
+                }
+            }
+        }, "quadrofleet-health");
+        healthThread.setDaemon(true);
+        healthThread.start();
     }
 
     private void stopAllServices() {
