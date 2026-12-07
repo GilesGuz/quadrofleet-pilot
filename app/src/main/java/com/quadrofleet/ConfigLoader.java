@@ -28,7 +28,10 @@ public class ConfigLoader {
     }
 
     public Integer getPropertyAsInteger(String key) {
-        return Integer.valueOf(properties.getProperty(key));
+        String val = properties.getProperty(key);
+        return val != null ? Integer.valueOf(val) : 0; 
     }
-
+    public void setProperty(String key, String value) {
+        properties.setProperty(key, value);
+    }
 }

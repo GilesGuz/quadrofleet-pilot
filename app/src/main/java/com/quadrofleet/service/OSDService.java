@@ -2,9 +2,9 @@ package com.quadrofleet.service;
 
 import com.quadrofleet.helper.GamepadHelper;
 import javafx.application.Platform;
-import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.image.ImageView;
+import javafx.scene.layout.AnchorPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.text.Font;
@@ -21,99 +21,60 @@ import java.util.stream.Collectors;
 public class OSDService {
 
     private final Logger logger = Logger.getLogger(OSDService.class.getName());
-
     private final Thread THREAD;
-
     private ImageView view;
-
     private BorderPane pane;
+    private AnchorPane overlayPane; 
 
-    // DateTime label
+    private volatile boolean running = false;
+
     private Label dateTimeLabel;
-
-    private Label statusIcon;
-
-    // Pitch/Roll label
-    private Label pitchLabel;
-
-    // GroundSpeed label
-    private Label groundSpeedLabel;
-
-    // Altitude label
-    private Label altitudeLabel;
-
-    // GPS label
-    private Label gpsLabel;
-
-    // Distance label
-    private Label distanceLabel;
-
-    private Label distanceIcon;
-
-    // Compass label
+    private Label armedStatusLabel;
     private Label flightModeLabel;
-
+    private Label pitchLabel;
+    private Label groundSpeedLabel;
+    private Label altitudeLabel;
+    private Label gpsLabel;
+    private Label distanceLabel;
+    private Label distanceIcon;
     private Label compassDirectionLabel;
-
     private Label compassTargetIcon;
-
-    // Battery label
     private Label batteryLabel;
-
-    //
 
     public OSDService() {
         THREAD = new Thread(this::refreshOSD);
     }
 
-    private static String getYesNoIcon(boolean value) {
-        return (value) ? "\uE5CA" : "\uE15B";
-    }
-
-    private static String generateStatusIcons() {
-        return "\n\n" +
-                "            " + getYesNoIcon(FlightConfigService.getInstance().getFlightStatus().isArmed()) + "\n" +
-                "            " + getYesNoIcon(FlightConfigService.getInstance().getFlightStatus().isAngleMode()) + "\n" +
-                "            " + getYesNoIcon(FlightConfigService.getInstance().getFlightStatus().isAltHoldMode());
-    }
-
     private static String generateBatteryGSMInfo() {
         long remainingInt = Math.round(FlightConfigService.getInstance().getFlightStatus().getRemaining());
-
         String voltage = String.format(Locale.US, "%,.2fV", FlightConfigService.getInstance().getFlightStatus().getVoltage());
         String current = String.format(Locale.US, "%,.2fA", FlightConfigService.getInstance().getFlightStatus().getCurrent());
         String remaining = remainingInt + "%";
         String fuel = Math.round(FlightConfigService.getInstance().getFlightStatus().getFuel()) + "mAh";
-
-        String boardTemperature = "Temp: " +
-                String.format(Locale.US, "%d°C", FlightConfigService.getInstance().getFlightStatus().getBoardTemperature());
+        String boardTemperature = "Temp: " + String.format(Locale.US, "%d°C", FlightConfigService.getInstance().getFlightStatus().getBoardTemperature());
         String rx = "Rx: " + FlightConfigService.getInstance().getFlightStatus().getRxSpeed() + " KB/s";
         String tx = "Tx: " + FlightConfigService.getInstance().getFlightStatus().getTxSpeed() + " KB/s";
         String rssi = "RSSI: " + FlightConfigService.getInstance().getFlightStatus().getRssi();
         String snr = "SNR: " + FlightConfigService.getInstance().getFlightStatus().getSnr();
-
-        return "Bat: " + remaining + " " + fuel + " " + "\n" +
-                voltage + " " + current + "\n\n" +
-                boardTemperature + "\n" +
-                rx + "\n" +
-                tx + "\n" +
-                rssi + "\n" +
-                snr + "\n";
+        return "Bat: " + remaining + " " + fuel + " " + "\n" + voltage + " " + current + "\n\n" + boardTemperature + "\n" + rx + "\n" + tx + "\n" + rssi + "\n" + snr + "\n";
     }
 
     private static String generateCompassTargetIcons() {
-        return "\n\n" + GamepadHelper.drawTarget(
-                (int) FlightConfigService.getInstance().getFlightStatus().getYaw(), "H", "˄");
+        return "\n\n" + GamepadHelper.drawTarget((int) FlightConfigService.getInstance().getFlightStatus().getYaw(), "H", "˄");
     }
 
     private static String generateCompassDirectionLabel() {
         return "\n" + GamepadHelper.generateCompassDirections(FlightConfigService.getInstance().getFlightStatus().getYaw());
     }
 
+    private static String generateArmedLabel() {
+        return FlightConfigService.getInstance().getFlightStatus().isArmed() ? "ARMED" : "DISARMED";
+    }
+
     private static String generateFlightModeLabel() {
-        return (FlightConfigService.getInstance().getFlightStatus().getFlightMode() != null) ?
-                FlightConfigService.getInstance().getFlightStatus().getFlightMode().replace("!", "") :
-                "----";
+        String mode = FlightConfigService.getInstance().getFlightStatus().getFlightMode();
+        if (mode == null) return "WAITING...";
+        return mode.replace("!", "").replace("*", "").trim().toUpperCase();
     }
 
     private static String generateGPSLabel() {
@@ -137,209 +98,194 @@ public class OSDService {
     }
 
     private static String generateDateTimeLabel() {
-        return LocalDateTime.now()
-                .format(DateTimeFormatter.ofPattern("d MMM yyyy HH:mm:ss.SS")) + "\n\nArmed\nAngle\nAltHold";
+        return LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
     }
 
     private static String generateDistanceIcons() {
-        return FlightConfigService.getInstance()
-                .getFlightConfig()
-                .getMapPoints()
-                .stream()
+        return FlightConfigService.getInstance().getFlightConfig().getMapPoints().stream()
                 .sorted(Comparator.comparing(GamepadHelper::getPointDistance))
                 .map(point -> (point.isHome()) ? "\uE88A\n" : "\uE55D\n")
                 .collect(Collectors.joining());
     }
 
     private static String generateDistanceLabel() {
-        return FlightConfigService.getInstance()
-                .getFlightConfig()
-                .getMapPoints()
-                .stream()
+        return FlightConfigService.getInstance().getFlightConfig().getMapPoints().stream()
                 .sorted(Comparator.comparing(GamepadHelper::getPointDistance))
                 .map(point -> String.format(Locale.US, "   %dm\n", GamepadHelper.getPointDistance(point)))
                 .collect(Collectors.joining());
     }
 
     private void init(ImageView view, BorderPane pane) {
-        // Left - Top - Date/Time
-        dateTimeLabel = new Label("Datetime");
-        dateTimeLabel.getStyleClass().add("label");
+        overlayPane = new AnchorPane();
+        overlayPane.setPickOnBounds(false);
 
-        statusIcon = new Label("Status");
-        statusIcon.getStyleClass().add("icon");
+        dateTimeLabel = createLabel("16px");
+        AnchorPane.setTopAnchor(dateTimeLabel, 10.0);
+        AnchorPane.setLeftAnchor(dateTimeLabel, 10.0);
 
-        // Left - Bottom - Pitch/Roll
-        pitchLabel = new Label("Pitch/Roll");
-        pitchLabel.getStyleClass().add("label");
+        armedStatusLabel = createLabel("-fx-font-weight: bold; -fx-font-size: 18px; -fx-text-fill: #FF4444;");
+        AnchorPane.setTopAnchor(armedStatusLabel, 35.0);
+        AnchorPane.setLeftAnchor(armedStatusLabel, 10.0);
 
-        // Center - Bottom - GroundSpeed
-        groundSpeedLabel = new Label("GroundSpeed");
-        groundSpeedLabel.getStyleClass().add("label");
+        flightModeLabel = createLabel("18px");
+        AnchorPane.setTopAnchor(flightModeLabel, 60.0);
+        AnchorPane.setLeftAnchor(flightModeLabel, 10.0);
 
-        // Right - Center - Altitude
-        altitudeLabel = new Label("Altitude");
-        altitudeLabel.getStyleClass().add("label");
+        pitchLabel = createLabel("");
+        AnchorPane.setBottomAnchor(pitchLabel, 10.0);
+        AnchorPane.setLeftAnchor(pitchLabel, 10.0);
 
-        // Right - Bottom - GPS
+        batteryLabel = createLabel("-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-text-fill: white;");
+        AnchorPane.setTopAnchor(batteryLabel, 10.0);
+        AnchorPane.setRightAnchor(batteryLabel, 10.0);
+
+        gpsLabel = createLabel("");
+        AnchorPane.setBottomAnchor(gpsLabel, 10.0);
+        AnchorPane.setRightAnchor(gpsLabel, 10.0);
+        
         Label gpsIcon = new Label("\uEB3A                 \n\n\n\n\n");
         gpsIcon.getStyleClass().add("icon");
+        AnchorPane.setBottomAnchor(gpsIcon, 10.0);
+        AnchorPane.setRightAnchor(gpsIcon, 10.0);
 
-        gpsLabel = new Label("GPS");
-        gpsLabel.getStyleClass().add("label");
+        compassDirectionLabel = createLabel("");
+        compassTargetIcon = createLabel("");
+        
+        AnchorPane.setTopAnchor(compassDirectionLabel, 10.0);
+        AnchorPane.setLeftAnchor(compassDirectionLabel, 0.0);
+        AnchorPane.setRightAnchor(compassDirectionLabel, 0.0);
+        compassDirectionLabel.setAlignment(javafx.geometry.Pos.CENTER);
+        
+        AnchorPane.setTopAnchor(compassTargetIcon, 10.0);
+        AnchorPane.setLeftAnchor(compassTargetIcon, 0.0);
+        AnchorPane.setRightAnchor(compassTargetIcon, 0.0);
+        compassTargetIcon.setAlignment(javafx.geometry.Pos.CENTER);
 
-        // Left - Center - Distance
-        distanceIcon = new Label("");
-        distanceIcon.getStyleClass().add("icon");
+        groundSpeedLabel = createLabel("");
+        AnchorPane.setBottomAnchor(groundSpeedLabel, 10.0);
+        AnchorPane.setLeftAnchor(groundSpeedLabel, 0.0);
+        AnchorPane.setRightAnchor(groundSpeedLabel, 0.0);
+        groundSpeedLabel.setAlignment(javafx.geometry.Pos.CENTER);
 
-        distanceLabel = new Label("GPS");
-        distanceLabel.getStyleClass().add("label");
+        altitudeLabel = createLabel("");
+        AnchorPane.setRightAnchor(altitudeLabel, 10.0);
+        AnchorPane.setTopAnchor(altitudeLabel, 0.0);
+        AnchorPane.setBottomAnchor(altitudeLabel, 0.0);
+        altitudeLabel.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
 
-        // Center - Top - Compass
-        flightModeLabel = new Label("OK");
-        flightModeLabel.getStyleClass().add("label");
+        distanceLabel = createLabel("");
+        AnchorPane.setLeftAnchor(distanceLabel, 10.0);
+        AnchorPane.setTopAnchor(distanceLabel, 0.0);
+        AnchorPane.setBottomAnchor(distanceLabel, 0.0);
+        distanceLabel.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        
+        distanceIcon = new Label(""); distanceIcon.getStyleClass().add("icon");
+        AnchorPane.setLeftAnchor(distanceIcon, 10.0);
+        AnchorPane.setTopAnchor(distanceIcon, 0.0);
+        AnchorPane.setBottomAnchor(distanceIcon, 0.0);
+        distanceIcon.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
-        compassDirectionLabel = new Label("OK");
-        compassDirectionLabel.getStyleClass().add("label");
-
-        compassTargetIcon = new Label("OK");
-        compassTargetIcon.getStyleClass().add("label");
-
-        // Right - Top - Battery
-        batteryLabel = new Label("Battery");
-        batteryLabel.getStyleClass().add("label");
-
-        StackPane stackPane = new StackPane();
-
-        stackPane.getChildren().addAll(view,
-                dateTimeLabel,
-                statusIcon,
-                pitchLabel,
-                groundSpeedLabel,
-                altitudeLabel,
-                gpsLabel,
-                gpsIcon,
-                distanceLabel,
-                distanceIcon,
-                flightModeLabel,
-                compassDirectionLabel,
-                compassTargetIcon,
-                batteryLabel
+        overlayPane.getChildren().addAll(
+                dateTimeLabel, armedStatusLabel, flightModeLabel,
+                pitchLabel, batteryLabel, gpsLabel, gpsIcon,
+                compassDirectionLabel, compassTargetIcon, groundSpeedLabel,
+                altitudeLabel, distanceLabel, distanceIcon
         );
 
-        // Left - Top - Date/Time
-        StackPane.setAlignment(dateTimeLabel, Pos.TOP_LEFT);
-        StackPane.setAlignment(statusIcon, Pos.TOP_LEFT);
+        StackPane rootStack = new StackPane();
+        
+        rootStack.getChildren().addAll(view, overlayPane);
+    
+        view.fitWidthProperty().bind(pane.widthProperty());
+        view.fitHeightProperty().bind(pane.heightProperty());
+        
+        overlayPane.prefWidthProperty().bind(pane.widthProperty());
+        overlayPane.prefHeightProperty().bind(pane.heightProperty());
 
-        // Left - Bottom - Pitch/Roll
-        StackPane.setAlignment(pitchLabel, Pos.BOTTOM_LEFT);
-
-        // Center - Bottom - GroundSpeed
-        StackPane.setAlignment(groundSpeedLabel, Pos.BOTTOM_CENTER);
-
-        // Right - Center - Altitude
-        StackPane.setAlignment(altitudeLabel, Pos.CENTER_RIGHT);
-
-        // Right - Bottom - GPS
-        StackPane.setAlignment(gpsLabel, Pos.BOTTOM_RIGHT);
-        StackPane.setAlignment(gpsIcon, Pos.BOTTOM_RIGHT);
-
-        // Left - Center - Distance
-        StackPane.setAlignment(distanceLabel, Pos.CENTER_LEFT);
-        StackPane.setAlignment(distanceIcon, Pos.CENTER_LEFT);
-
-        // Center - Top - Compass
-        StackPane.setAlignment(flightModeLabel, Pos.TOP_CENTER);
-        StackPane.setAlignment(compassDirectionLabel, Pos.TOP_CENTER);
-
-        // Right - Top - Battery
-        StackPane.setAlignment(compassTargetIcon, Pos.TOP_CENTER);
-        StackPane.setAlignment(batteryLabel, Pos.TOP_RIGHT);
-
-        pane.setCenter(stackPane);
+        pane.setCenter(rootStack);
+    }
+    
+    private Label createLabel(String style) {
+        Label l = new Label();
+        l.getStyleClass().add("label");
+        if (style.contains(":")) {
+            l.setStyle(style);
+        } else if (!style.isEmpty()){
+            l.setStyle("-fx-font-size: " + style + ";");
+        }
+        return l;
     }
 
     private void refreshOSD() {
-        while (true) {
+        while (running) {
             Platform.runLater(() -> {
-                        // DateTime label
-                        dateTimeLabel.setText(generateDateTimeLabel());
-                        statusIcon.setText(generateStatusIcons());
+                if (!running) return;
 
-                        // Pitch/Roll label
-                        pitchLabel.setText(generatePitchRollLabel());
+                dateTimeLabel.setText(generateDateTimeLabel());
 
-                        // GroundSpeed label
-                        groundSpeedLabel.setText(generateGroundSpeedLabel());
+                String status = generateArmedLabel();
+                armedStatusLabel.setText(status);
+                if ("ARMED".equals(status)) {
+                    armedStatusLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 18px; -fx-text-fill: #44FF44; -fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1);");
+                } else {
+                    armedStatusLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 18px; -fx-text-fill: #FF4444; -fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1);");
+                }
 
-                        // Altitude label
-                        altitudeLabel.setText(generateAltitudeLabel());
-
-                        // GPS label
-                        gpsLabel.setText(generateGPSLabel());
-
-                        // Distance label
-                        distanceLabel.setText(generateDistanceLabel());
-                        distanceIcon.setText(generateDistanceIcons());
-
-                        // Compass label
-                        flightModeLabel.setText(generateFlightModeLabel());
-                        compassDirectionLabel.setText(generateCompassDirectionLabel());
-                        compassTargetIcon.setText(generateCompassTargetIcons());
-
-                        // Battery label
-                        batteryLabel.setText(generateBatteryGSMInfo());
-                    }
-            );
+                flightModeLabel.setText(generateFlightModeLabel());
+                pitchLabel.setText(generatePitchRollLabel());
+                groundSpeedLabel.setText(generateGroundSpeedLabel());
+                altitudeLabel.setText(generateAltitudeLabel());
+                gpsLabel.setText(generateGPSLabel());
+                distanceLabel.setText(generateDistanceLabel());
+                distanceIcon.setText(generateDistanceIcons());
+                compassDirectionLabel.setText(generateCompassDirectionLabel());
+                compassTargetIcon.setText(generateCompassTargetIcons());
+                batteryLabel.setText(generateBatteryGSMInfo());
+            });
 
             try {
-                Thread.sleep(10);
+                Thread.sleep(50);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+                running = false;
             }
         }
     }
 
     public void start() {
+        if (running) return;
         fontInit();
         init(view, pane);
+        running = true;
         THREAD.start();
     }
 
     public void stop() {
+        running = false;
         THREAD.interrupt();
+        
+        Platform.runLater(() -> {
+            if (overlayPane != null) {
+                overlayPane.getChildren().clear();
+            }
+            if (pane != null && pane.getCenter() instanceof StackPane) {
+                 StackPane rootStack = (StackPane) pane.getCenter();
+                 rootStack.getChildren().remove(overlayPane);
+            }
+        });
     }
 
-    public ImageView getView() {
-        return view;
-    }
-
-    public OSDService setView(ImageView view) {
-        this.view = view;
-        return this;
-    }
-
-    public BorderPane getPane() {
-        return pane;
-    }
-
-    public OSDService setPane(BorderPane pane) {
-        this.pane = pane;
-        return this;
-    }
+    public ImageView getView() { return view; }
+    public OSDService setView(ImageView view) { this.view = view; return this; }
+    public BorderPane getPane() { return pane; }
+    public OSDService setPane(BorderPane pane) { this.pane = pane; return this; }
 
     private void fontInit() {
         try (InputStream inputStream = getClass().getClassLoader().getResourceAsStream("MaterialIcons-Regular.ttf")) {
             if (inputStream != null) {
                 Font font = Font.loadFont(inputStream, 20);
-                if (font != null) {
-                    logger.info("Loaded font: " + font.getName());
-                }
             }
         } catch (IOException e) {
-            logger.warning("Error loading Material Icons font.");
+            logger.warning("Error loading font.");
         }
     }
-
 }

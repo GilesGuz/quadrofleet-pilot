@@ -9,127 +9,38 @@ public class FlightConfig {
 
     private ThrottleMode throttleMode = ThrottleMode.ACRO;
 
-    /**
-     * The border limit for movement adjustments.
-     */
     private double movementBorders = 1;
+    private double activationZone = 0.1; // Мертвая зона 10%
 
-    /**
-     * The minimum activation zone threshold.
-     */
-    private double activationZone = 0.1;
-
-    /**
-     * The pitch of the flight control.
-     */
+    // Основные оси (-1.0 ... 1.0)
     private double pitch = 0;
-
-    /**
-     * Whether the pitch control is inverted.
-     */
     private boolean invertedPitch = false;
-
-    /**
-     * The roll of the flight control.
-     */
     private double roll = 0;
-
-    /**
-     * The yaw of the flight control.
-     */
     private double yaw = 0;
+    private double throttle = -1.0; // По умолчанию газ внизу (безопасно)
 
-    /**
-     * The throttle of the flight control.
-     */
-    private double throttle = 0;
-
-    /**
-     * The sensitivity of the pitch adjustments.
-     */
     private int pitchSensibility = 100;
-
-    /**
-     * The sensitivity of the roll adjustments.
-     */
     private int rollSensibility = 100;
-
-    /**
-     * The sensitivity of the yaw adjustments.
-     */
     private int yawSensibility = 100;
-
-    /**
-     * The sensitivity of the throttle adjustments.
-     */
     private int throttleSensibility = 100;
 
-    /**
-     * Whether the flight control is armed.
-     */
-    private boolean armed = false;
+    // Аналоговые AUX каналы (5-8)
+    private double channel5 = -1.0;
+    private double channel6 = -1.0;
+    private double channel7 = -1.0;
+    private double channel8 = -1.0;
 
-    /**
-     * Whether the drone in angle.
-     */
-    private boolean angleMode;
-
-    /**
-     * Whether the drone in ALTHOLD.
-     */
-    private boolean altHoldMode;
-
-    /**
-     * CHANNEL 8
-     */
-    private int channel8 = 0;
-
-    /**
-     * CHANNEL 9
-     */
     private int channel9 = 0;
-
-    /**
-     * CHANNEL 10
-     */
     private int channel10 = 0;
-
-    /**
-     * CHANNEL 11
-     */
     private int channel11 = 0;
-
-    /**
-     * CHANNEL 12
-     */
     private int channel12 = 0;
-
-    /**
-     * CHANNEL 13
-     */
     private int channel13 = 0;
-
-    /**
-     * CHANNEL 14
-     */
     private int channel14 = 0;
-
-    /**
-     * CHANNEL 15
-     */
     private int channel15 = 0;
-
-    /**
-     * CHANNEL 16
-     */
     private int channel16 = 0;
 
     private List<MapPoint> mapPoints = new ArrayList<>();
 
-    /**
-     * Resets all the flight config data to their default values.
-     * Sets numeric fields to zero and string fields to null.
-     */
     public void flush() {
         setPitch(0);
         setRoll(0);
@@ -138,90 +49,64 @@ public class FlightConfig {
         setArmed(false);
         setMovementBorders(1);
         setThrottleMode(ThrottleMode.ACRO);
+        
+        this.channel5 = -1.0;
+        this.channel6 = -1.0;
+        this.channel7 = -1.0;
+        this.channel8 = -1.0;
     }
 
-    public double getPitch() {
-        return pitch;
+    // Метод безопасности (вызывается при потере пульта)
+    public void setFailsafeValues() {
+        this.roll = 0.0;
+        this.pitch = 0.0;
+        this.yaw = 0.0;
+        this.throttle = -1.0; // Газ в ноль
+        
+        this.channel5 = -1.0; // Disarm
+        this.channel6 = -1.0;
+        this.channel7 = -1.0;
+        this.channel8 = -1.0;
     }
 
-    /**
-     * Sets the pitch value for the flight control.
-     * The pitch value is adjusted by the activation zone and movement borders.
-     * If the absolute pitch is below the activation zone, the pitch is set to 0.
-     *
-     * @param pitch the desired pitch value
-     * @return the current instance of FlightConfig for chaining
-     */
+    public double getPitch() { return pitch; }
     public FlightConfig setPitch(double pitch) {
         this.pitch = (Math.abs(pitch) >= activationZone)
                 ? pitch * (invertedPitch ? 1 : -1) * movementBorders
                 : 0;
         this.pitch = processSensibility(this.pitch, this.pitchSensibility);
-
         return this;
     }
 
-    public double getRoll() {
-        return roll;
-    }
-
-    /**
-     * Sets the roll value for the flight control.
-     * The roll value is adjusted by the activation zone and movement borders.
-     * If the absolute roll is below the activation zone, the roll is set to 0.
-     *
-     * @param roll the desired roll value
-     * @return the current instance of FlightConfig for chaining
-     */
+    public double getRoll() { return roll; }
     public FlightConfig setRoll(double roll) {
         this.roll = (Math.abs(roll) >= activationZone) ? roll * movementBorders : 0;
         this.roll = processSensibility(this.roll, this.rollSensibility);
-
         return this;
     }
 
-    public double getYaw() {
-        return yaw;
-    }
-
-    /**
-     * Sets the yaw value for the flight control.
-     * The yaw value is adjusted by the activation zone and movement borders.
-     * If the absolute yaw is below the activation zone, the yaw is set to 0.
-     *
-     * @param yaw the desired yaw value
-     * @return the current instance of FlightConfig for chaining
-     */
+    public double getYaw() { return yaw; }
     public FlightConfig setYaw(double yaw) {
         this.yaw = (Math.abs(yaw) >= activationZone) ? yaw * movementBorders : 0;
         this.yaw = processSensibility(this.yaw, this.yawSensibility);
-
         return this;
     }
 
-    public double getThrottle() {
-        return throttle;
-    }
-
-    /**
-     * Sets the throttle value for the flight control.
-     * The throttle value is adjusted by the activation zone and throttle sensitivity.
-     * The throttle is clamped between 0 and 1.
-     * 0 = 0%, 1 = 100%
-     *
-     * @param throttle the desired throttle value
-     * @return the current instance of FlightConfig for chaining
-     */
+    public double getThrottle() { return throttle; }
+    
+    // --- ИСПРАВЛЕНИЕ ЗДЕСЬ ---
     public FlightConfig setThrottle(double throttle) {
-        this.throttle = (Math.abs(throttle) >= activationZone) ? throttle * -1 * movementBorders : 0;
-        this.throttle = processSensibility(this.throttle, this.throttleSensibility);
-
+        // Если стик в центре (в мертвой зоне), ставим 0.0 (середина, 1500us), а не -1.0!
+        // Иначе дрон падал бы каждый раз, когда стик проходит через центр.
+        this.throttle = (Math.abs(throttle) >= activationZone) ? throttle * movementBorders : 0.0;
+        
+        // Можно добавить обработку чувствительности (обычно линейно)
+        // this.throttle = processSensibility(this.throttle, this.throttleSensibility);
         return this;
     }
 
     public FlightConfig resetThrottle() {
-        this.throttle = 0;
-
+        this.throttle = -1.0; // Принудительный сброс в минимум
         return this;
     }
 
@@ -229,58 +114,55 @@ public class FlightConfig {
         return value / 100 * sensibility;
     }
 
-    public boolean isArmed() {
-        return armed;
-    }
+    // --- AUX Channels ---
+    public double getChannel5() { return channel5; }
+    public void setChannel5(double val) { this.channel5 = val; }
 
+    public double getChannel6() { return channel6; }
+    public void setChannel6(double val) { this.channel6 = val; }
+
+    public double getChannel7() { return channel7; }
+    public void setChannel7(double val) { this.channel7 = val; }
+
+    public double getChannel8() { return channel8; }
+    public void setChannel8(double val) { this.channel8 = val; }
+
+    // --- Compatibility ---
+    public boolean isArmed() { return channel5 > 0; }
     public FlightConfig setArmed(boolean armed) {
-        this.armed = armed;
-
+        this.channel5 = armed ? 1.0 : -1.0;
         return this;
     }
 
-    public double getMovementBorders() {
-        return movementBorders;
-    }
-
+    public double getMovementBorders() { return movementBorders; }
     public FlightConfig setMovementBorders(double movementBorders) {
         this.movementBorders = movementBorders;
-
         return this;
     }
 
-    public ThrottleMode getThrottleMode() {
-        return throttleMode;
-    }
-
+    public ThrottleMode getThrottleMode() { return throttleMode; }
     public FlightConfig setThrottleMode(ThrottleMode throttleMode) {
         this.throttleMode = throttleMode;
         return this;
     }
 
-    public boolean isAngleMode() {
-        return angleMode;
+    public boolean isAngleMode() { return channel6 > 0; }
+    public FlightConfig setAngleMode(double angleMode) {
+        this.channel6 = angleMode;
+        return this;
     }
-
-    public FlightConfig setAngleMode(boolean angleMode) {
-        this.angleMode = angleMode;
+    public FlightConfig setAngleMode(boolean active) {
+        this.channel6 = active ? 1.0 : -1.0;
         return this;
     }
 
-    public boolean isAltHoldMode() {
-        return altHoldMode;
-    }
-
+    public boolean isAltHoldMode() { return channel7 > 0; }
     public FlightConfig setAltHoldMode(boolean altHoldMode) {
-        this.altHoldMode = altHoldMode;
+        this.channel7 = altHoldMode ? 1.0 : -1.0;
         return this;
     }
 
-    public List<MapPoint> getMapPoints() {
-        return mapPoints;
-    }
+    public List<MapPoint> getMapPoints() { return mapPoints; }
 
-    public enum ThrottleMode {
-        ACRO, ANGLE
-    }
+    public enum ThrottleMode { ACRO, ANGLE }
 }

@@ -1,38 +1,53 @@
 package com.quadrofleet;
 
 import com.quadrofleet.helper.Utils;
-import com.quadrofleet.service.FrameReceiverService;
-import com.quadrofleet.service.FrameSenderService;
-import com.quadrofleet.service.GamepadService;
-import com.quadrofleet.service.OIPCReceiverService;
-import com.quadrofleet.service.OSDService;
-import com.quadrofleet.service.TrayIconService;
+import com.quadrofleet.service.*;
 import com.quadrofleet.web.WebServerService;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
 import javafx.scene.image.ImageView;
-import javafx.scene.layout.Background;
-import javafx.scene.layout.BackgroundFill;
-import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.CornerRadii;
+import javafx.scene.image.PixelFormat;
+import javafx.scene.image.PixelWriter;
+import javafx.scene.image.WritableImage;
+import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.stage.Stage;
-import org.freedesktop.gstreamer.Bin;
-import org.freedesktop.gstreamer.Gst;
-import org.freedesktop.gstreamer.Pipeline;
-import org.freedesktop.gstreamer.State;
-import org.freedesktop.gstreamer.Version;
-import org.freedesktop.gstreamer.fx.FXImageSink;
+
+import java.nio.ByteBuffer;
+
+import org.freedesktop.gstreamer.*;
+import org.freedesktop.gstreamer.elements.AppSink;
 
 public class App extends Application {
 
     private Pipeline pipeline;
+    private StackPane rootLayout;
+    private VBox connectionLayer;
+    private BorderPane videoLayer;
+    private Button disconnectBtn;
+    
+    private Stage primaryStage;
+    private ImageView videoView;
+    
+    private WritableImage currentImage;
+
+    // Ссылки на сервисы
+    private GamepadService gamepadService;
+    private WebServerService webServerService;
+    private FrameSenderService frameSenderService;
+    private FrameReceiverService frameReceiverService;
+    private OIPCReceiverService oipcReceiverService;
+    private OSDService osdService;
+    private VideoRelayService videoRelayService;
 
     public static void main(String[] args) {
         TrayIconService.initTrayIcon();
-
         launch(args);
     }
 
@@ -44,56 +59,304 @@ public class App extends Application {
 
     @Override
     public void start(Stage stage) {
+        this.primaryStage = stage;
         String appName = ConfigLoader.getInstance().getProperty("app.name");
-        String gstreamerPipeline = ConfigLoader.getInstance().getProperty("gstreamer.pipeline");
-        Integer gstreamerWidth = ConfigLoader.getInstance().getPropertyAsInteger("gstreamer.width");
-        Integer gstreamerHeight = ConfigLoader.getInstance().getPropertyAsInteger("gstreamer.height");
 
-        new GamepadService().start();
-        new WebServerService().start();
+        // Веб-сервер запускаем один раз и навсегда
+        webServerService = new WebServerService();
+        webServerService.start();
 
-        new FrameSenderService().start();
-        new FrameReceiverService().start();
-        new OIPCReceiverService().start();
+        // Инициализация управления (Gamepad) тоже можно один раз, 
+        // но если хотите перезапускать при коннекте - оставьте в startServicesAndVideo.
+        // Здесь я оставлю его запуск при коннекте для надежности.
 
-        FXImageSink imageSink = new FXImageSink();
-        imageSink.requestFrameSize(gstreamerWidth, gstreamerHeight);
+        videoLayer = new BorderPane();
+        videoLayer.setBackground(new Background(new BackgroundFill(Color.BLACK, CornerRadii.EMPTY, Insets.EMPTY)));
+        
+        videoView = new ImageView();
+        videoView.setPreserveRatio(true); 
+        videoView.setSmooth(true);
+        videoLayer.setCenter(videoView);
 
-        Bin bin = Gst.parseBinFromDescription(gstreamerPipeline, true);
-        pipeline = new Pipeline();
-        pipeline.addMany(bin, imageSink.getSinkElement());
-        Pipeline.linkMany(bin, imageSink.getSinkElement());
+        createConnectionLayer();
+        createDisconnectButton();
 
-        stage.setTitle(appName);
+        rootLayout = new StackPane();
+        rootLayout.getChildren().addAll(videoLayer, connectionLayer);
 
-        BorderPane pane = new BorderPane();
-        pane.setBackground(new Background(new BackgroundFill(Color.BLACK, CornerRadii.EMPTY, Insets.EMPTY)));
-        ImageView view = new ImageView();
-        pane.setCenter(view);
-
-        pane.getStylesheets().add(getClass().getResource("/css/styles.css").toExternalForm());
-
-        new OSDService().setView(view).setPane(pane).start();
-
-        view.imageProperty().bind(imageSink.imageProperty());
-        view.fitWidthProperty().bind(pane.widthProperty());
-        view.fitHeightProperty().bind(pane.heightProperty());
-        view.setPreserveRatio(true);
-
-        // Handle window close event
+        stage.setTitle(appName != null ? appName : "QuadroFleet Station");
+        
+        Scene scene = new Scene(rootLayout, 1024, 600);
+        stage.setScene(scene);
+        stage.setMinWidth(800);
+        stage.setMinHeight(600);
+        
+        stage.show();
+        
         stage.setOnCloseRequest(event -> {
-            if (pipeline != null) {
-                pipeline.setState(State.NULL);
-                pipeline = null;
-            }
-
+            stopAllServices(); // Останавливаем всё перед выходом
             Platform.exit();
             System.exit(0);
         });
+    }
 
-        stage.setScene(new Scene(pane, gstreamerWidth, gstreamerHeight));
-        stage.show();
+    private void createConnectionLayer() {
+        connectionLayer = new VBox(20); 
+        connectionLayer.setAlignment(Pos.CENTER);
+        connectionLayer.setPadding(new Insets(40)); 
+
+        connectionLayer.setStyle(
+                "-fx-background-color: linear-gradient(to bottom right, #1a2a3a, #0d1a2a);" + 
+                "-fx-background-radius: 15;" + 
+                "-fx-border-color: #00BFFF;" + 
+                "-fx-border-width: 2;" +
+                "-fx-border-radius: 15;" +
+                "-fx-effect: dropshadow(gaussian, rgba(0,191,255,0.4), 20, 0, 0, 0);"
+        );
+        connectionLayer.setMaxSize(450, 350);
+
+        Label titleLabel = new Label("QUADROFLEET STATION - MODE 2 UDP");
+        titleLabel.setStyle("-fx-text-fill: #00BFFF; -fx-font-size: 24px; -fx-font-weight: bold; -fx-effect: dropshadow(gaussian, #00BFFF, 10, 0, 0, 0);");
+
+        Label ipLabel = new Label("DRONE IP ADDRESS");
+        ipLabel.setStyle("-fx-text-fill: #ADD8E6; -fx-font-size: 13px;");
+        TextField ipField = new TextField();
+        String currentIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
+        ipField.setText(currentIp != null ? currentIp : "10.253.0.2");
+        ipField.setPromptText("e.g., 10.253.0.2");
+        ipField.setStyle(
+                "-fx-control-inner-background: #0d1a2a;" +
+                "-fx-text-fill: #ADD8E6;" +
+                "-fx-prompt-text-fill: #607d8b;" + 
+                "-fx-border-color: #00BFFF; -fx-border-width: 1; -fx-border-radius: 5;" + 
+                "-fx-font-size: 14px;" +
+                "-fx-padding: 8px;"
+        );
+
+        Label portLabel = new Label("VIDEO: UDP (fixed)");
+        portLabel.setStyle("-fx-text-fill: #ADD8E6; -fx-font-size: 13px;"); 
+        TextField portField = new TextField();
+        portField.setText(String.valueOf(VideoRelayService.INTERNAL_PORT));
+        portField.setDisable(true); 
+        portField.setStyle(
+                "-fx-control-inner-background: #0d1a2a;" +
+                "-fx-text-fill: #888888;" +
+                "-fx-border-color: #444444; -fx-border-width: 1; -fx-border-radius: 5;" +
+                "-fx-font-size: 14px;" +
+                "-fx-padding: 8px;"
+        );
+
+        Button connectBtn = new Button("CONNECT");
+        connectBtn.setStyle(
+                "-fx-background-color: linear-gradient(to right, #00BFFF, #007ACC);" + 
+                "-fx-text-fill: white;" +
+                "-fx-font-size: 16px;" +
+                "-fx-font-weight: bold;" +
+                "-fx-border-radius: 8;" +
+                "-fx-background-radius: 8;" +
+                "-fx-padding: 10px 30px;" +
+                "-fx-cursor: hand;" +
+                "-fx-effect: dropshadow(gaussian, rgba(0,191,255,0.5), 15, 0, 0, 0);" 
+        );
+        connectBtn.setPrefWidth(220);
+        
+        connectBtn.setOnMouseEntered(e -> connectBtn.setStyle(connectBtn.getStyle() + "-fx-scale-y: 1.05; -fx-scale-x: 1.05;"));
+        connectBtn.setOnMouseExited(e -> connectBtn.setStyle(connectBtn.getStyle().replace("-fx-scale-y: 1.05; -fx-scale-x: 1.05;", "")));
+
+        connectBtn.setOnAction(e -> handleConnect(ipField.getText()));
+
+        connectionLayer.getChildren().addAll(titleLabel, ipLabel, ipField, portLabel, portField, connectBtn);
+    }
+
+    private void createDisconnectButton() {
+        disconnectBtn = new Button("DISCONNECT");
+        disconnectBtn.setStyle(
+                "-fx-background-color: rgba(255, 50, 50, 0.2);" +
+                "-fx-text-fill: #ffcccc;" +
+                "-fx-font-size: 12px;" +
+                "-fx-font-weight: bold;" +
+                "-fx-border-color: #ff3333;" +
+                "-fx-border-width: 1;" +
+                "-fx-border-radius: 5;" +
+                "-fx-background-radius: 5;" +
+                "-fx-cursor: hand;"
+        );
+        disconnectBtn.setPadding(new Insets(8, 15, 8, 15));
+        
+        disconnectBtn.setOnMouseEntered(e -> disconnectBtn.setStyle(disconnectBtn.getStyle().replace("rgba(255, 50, 50, 0.2)", "rgba(255, 50, 50, 0.6)")));
+        disconnectBtn.setOnMouseExited(e -> disconnectBtn.setStyle(disconnectBtn.getStyle().replace("rgba(255, 50, 50, 0.6)", "rgba(255, 50, 50, 0.2)")));
+
+        StackPane.setAlignment(disconnectBtn, Pos.CENTER_RIGHT);
+        StackPane.setMargin(disconnectBtn, new Insets(0, 20, 0, 0));
+        disconnectBtn.setTranslateY(40);
+        
+        disconnectBtn.setOnAction(e -> handleDisconnect());
+    }
+
+    private void handleDisconnect() {
+        stopAllServices(); // !!! ВОТ ЗДЕСЬ ВАЖНО !!!
+        
+        videoView.setImage(null);
+        currentImage = null; 
+        
+        rootLayout.getChildren().remove(disconnectBtn);
+        if (!rootLayout.getChildren().contains(connectionLayer)) {
+            rootLayout.getChildren().add(connectionLayer);
+        }
+    }
+
+   private void handleConnect(String ip) {
+    // Remember target drone IP for all services (telemetry, video relay, etc.)
+    ConfigLoader.getInstance().setProperty("controller.stream.target.ip", ip);
+
+    // Build a GStreamer pipeline that reads from LOCAL UDP (relayed video)
+    String newPipeline =
+        "udpsrc port=" + VideoRelayService.INTERNAL_PORT + " ! " +
+        "application/x-rtp, encoding-name=H265, payload=96 ! " +
+        "rtph265depay ! h265parse ! avdec_h265 ! " +
+        "videoconvert ! " +
+        "video/x-raw,format=BGRA ! appsink name=sink emit-signals=true sync=false";
+
+    System.out.println("Pipeline created: " + newPipeline);
+
+    ConfigLoader.getInstance().setProperty("gstreamer.pipeline", newPipeline);
+
+    startServicesAndVideo();
+
+    rootLayout.getChildren().remove(connectionLayer);
+    if (!rootLayout.getChildren().contains(disconnectBtn)) {
+        rootLayout.getChildren().add(disconnectBtn);
+    }
+}
+
+
+    private void startServicesAndVideo() {
+        String gstreamerPipeline = ConfigLoader.getInstance().getProperty("gstreamer.pipeline");
+        if (gstreamerPipeline == null || gstreamerPipeline.isEmpty()) return;
+
+        // Геймпад
+        if (gamepadService == null) {
+             gamepadService = new GamepadService();
+             gamepadService.start();
+        } else {
+             // Если сервис жив, просто убеждаемся что он работает (или перезапускаем, если нужно)
+             gamepadService.start(); 
+        }
+	
+// NEW: start video relay
+    if (videoRelayService == null) {
+        videoRelayService = new VideoRelayService();
+        videoRelayService.start();
+    }
+
+        // --- ВАЖНО: Запускаем новые сервисы связи ---
+        // Они берут новый IP из конфига при создании
+        frameSenderService = new FrameSenderService();
+        frameSenderService.start();
+
+        frameReceiverService = new FrameReceiverService();
+        frameReceiverService.start();
+
+        oipcReceiverService = new OIPCReceiverService();
+        oipcReceiverService.start();
+
+        // --- Видео ---
+        pipeline = (Pipeline) Gst.parseLaunch(gstreamerPipeline);
+        AppSink sink = (AppSink) pipeline.getElementByName("sink");
+        
+        sink.set("emit-signals", true);
+        sink.set("sync", false);
+        sink.set("max-buffers", 1); 
+        sink.set("drop", true);
+
+        sink.connect(new AppSink.NEW_SAMPLE() {
+            @Override
+            public FlowReturn newSample(AppSink elem) {
+                Sample sample = elem.pullSample();
+                if (sample == null) return FlowReturn.OK;
+
+                Buffer buffer = sample.getBuffer();
+                int width = sample.getCaps().getStructure(0).getInteger("width");
+                int height = sample.getCaps().getStructure(0).getInteger("height");
+
+                ByteBuffer bb = buffer.map(false);
+                if (bb != null) {
+                    if (currentImage == null || currentImage.getWidth() != width || currentImage.getHeight() != height) {
+                        currentImage = new WritableImage(width, height);
+                        Platform.runLater(() -> videoView.setImage(currentImage));
+                    }
+                    PixelWriter writer = currentImage.getPixelWriter();
+                    writer.setPixels(0, 0, width, height, PixelFormat.getByteBgraInstance(), bb, width * 4);
+                    buffer.unmap();
+                }
+                sample.dispose();
+                return FlowReturn.OK;
+            }
+        });
+
+        videoView.fitWidthProperty().bind(videoLayer.widthProperty());
+        videoView.fitHeightProperty().bind(videoLayer.heightProperty());
+
+        try {
+            videoLayer.getStylesheets().add(getClass().getResource("/css/styles.css").toExternalForm());
+        } catch (Exception e) {
+            System.out.println("CSS not found");
+        }
+
+        // OSD
+        osdService = new OSDService();
+        osdService.setView(videoView).setPane(videoLayer).start();
+
         pipeline.play();
     }
 
+    private void stopAllServices() {
+        // 1. Останавливаем видео
+        if (pipeline != null) {
+            pipeline.setState(State.NULL);
+            pipeline = null;
+        }
+	
+// NEW: stop video relay
+    if (videoRelayService != null) {
+        videoRelayService.stop();
+        videoRelayService = null;
+    }
+
+        // 2. Останавливаем управление (Sender) - САМОЕ ВАЖНОЕ
+        if (frameSenderService != null) {
+            frameSenderService.stop();
+            frameSenderService = null; 
+            // Теперь старый поток умрет, порт освободится.
+            // При новом коннекте создастся новый sender.
+        }
+
+        // 3. Останавливаем телеметрию
+        if (frameReceiverService != null) {
+            frameReceiverService.stop();
+            frameReceiverService = null;
+        }
+        
+        if (oipcReceiverService != null) {
+            oipcReceiverService.stop();
+            oipcReceiverService = null;
+        }
+        
+        // 4. Останавливаем OSD
+        if (osdService != null) { 
+            osdService.stop(); 
+            osdService = null; 
+        }
+        
+        // Геймпад можно не останавливать полностью, если он один на всю жизнь приложения
+        // Но если хотите - раскомментируйте:
+        /*
+        if (gamepadService != null) {
+             gamepadService.stop();
+             gamepadService = null;
+        }
+        */
+
+        System.out.println("All services stopped cleanly.");
+    }
 }

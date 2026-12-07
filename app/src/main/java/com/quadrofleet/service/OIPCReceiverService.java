@@ -14,48 +14,74 @@ public class OIPCReceiverService {
 
     private final Logger logger = Logger.getLogger(OIPCReceiverService.class.getName());
 
-    private final Thread THREAD;
+    private Thread thread;
+    private DatagramSocket socket;
+    private volatile boolean running = false;
 
     private final int udpLocalPort;
-
     private final int interval;
 
     public OIPCReceiverService() {
         udpLocalPort = ConfigLoader.getInstance().getPropertyAsInteger("oipc.stream.receiver.port");
         interval = ConfigLoader.getInstance().getPropertyAsInteger("oipc.stream.receiver.interval");
-
-        THREAD = new Thread(this::telemetryReceivingProcessing);
     }
 
     public void start() {
-        THREAD.start();
+        if (running) return;
+        running = true;
+        thread = new Thread(this::telemetryReceivingProcessing);
+        thread.start();
     }
 
     public void stop() {
-        THREAD.interrupt();
+        running = false;
+        if (socket != null && !socket.isClosed()) {
+            socket.close();
+        }
+        if (thread != null) {
+            thread.interrupt();
+        }
     }
 
     private void telemetryReceivingProcessing() {
-        try (DatagramSocket socket = new DatagramSocket(udpLocalPort, InetAddress.getByName("0.0.0.0"))) {
-            logger.info("OpenIPC UDP receiver started on port " + udpLocalPort + " with interval " + interval + "ms");
+        try {
+            socket = new DatagramSocket(udpLocalPort, InetAddress.getByName("0.0.0.0"));
+            
+            String targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
+            
+            logger.info("OpenIPC UDP receiver started on port " + udpLocalPort + ". Filtering for IP: " + targetIp);
 
             byte[] buffer = new byte[256];
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
 
-            while (true) {
-                socket.receive(packet);
+            while (running) {
+                try {
+                    socket.receive(packet);
 
-                processTelemetry(Arrays.copyOf(packet.getData(), packet.getLength()));
+                    String senderIp = packet.getAddress().getHostAddress();
+                    if (targetIp != null && !targetIp.equals(senderIp)) {
+                        continue;
+                    }
 
-                Thread.sleep(interval);
+                    processTelemetry(Arrays.copyOf(packet.getData(), packet.getLength()));
+
+                    Thread.sleep(interval);
+                } catch (Exception e) {
+                    if (!running) break;
+                    logger.severe("Error OIPC loop: " + e.getMessage());
+                }
             }
         } catch (Exception e) {
-            logger.severe(e.getMessage());
+            logger.severe("Could not bind OIPC socket: " + e.getMessage());
+        } finally {
+            if (socket != null && !socket.isClosed()) {
+                socket.close();
+            }
         }
     }
 
     private void processTelemetry(byte[] bytes) {
-        String telemetry = new String(bytes); // "Temp: 43 C, R: 11 KB/s, T: 358 KB/s, RSSI: 0, SNR: 0"
+        String telemetry = new String(bytes);
 
         if (telemetry.contains("RSSI")) {
             Pattern pattern = Pattern.compile("Temp: (\\d+) C, R: (\\d+) KB/s, T: (\\d+) KB/s, RSSI: (\\d+), SNR: (\\d+)\\n");
@@ -68,7 +94,6 @@ public class OIPCReceiverService {
                 int rssi = Integer.parseInt(matcher.group(4));
                 int snr = Integer.parseInt(matcher.group(5));
 
-                // Set values in FlightStatus
                 FlightConfigService.getInstance().getFlightStatus().setBoardTemperature(temperature);
                 FlightConfigService.getInstance().getFlightStatus().setRxSpeed(rxSpeed);
                 FlightConfigService.getInstance().getFlightStatus().setTxSpeed(txSpeed);
@@ -79,5 +104,4 @@ public class OIPCReceiverService {
             FlightConfigService.getInstance().getFlightStatus().setGsmStatus(telemetry);
         }
     }
-
 }

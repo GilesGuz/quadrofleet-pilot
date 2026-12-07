@@ -18,82 +18,112 @@ import java.util.logging.Logger;
 public class FrameReceiverService {
 
     private final Logger logger = Logger.getLogger(FrameReceiverService.class.getName());
-
     private final IFrameProcessor frameProcessor = new FrameProcessor();
-
-    private final Thread THREAD;
+    
+    private Thread thread;
+    private DatagramSocket socket;
+    private volatile boolean running = false;
 
     private final int udpLocalPort;
-
     private final int interval;
 
     public FrameReceiverService() {
         udpLocalPort = ConfigLoader.getInstance().getPropertyAsInteger("telemetry.stream.receiver.port");
         interval = ConfigLoader.getInstance().getPropertyAsInteger("telemetry.stream.receiver.interval");
-
-        THREAD = new Thread(this::frameReceivingProcessing);
     }
 
     public void start() {
-        THREAD.start();
+        if (running) return;
+        running = true;
+        thread = new Thread(this::frameReceivingProcessing);
+        thread.start();
     }
 
     public void stop() {
-        THREAD.interrupt();
+        running = false;
+        if (socket != null && !socket.isClosed()) {
+            socket.close();
+        }
+        if (thread != null) {
+            thread.interrupt();
+        }
     }
 
     private void frameReceivingProcessing() {
-        try (DatagramSocket socket = new DatagramSocket(udpLocalPort, InetAddress.getByName("0.0.0.0"))) {
-            logger.info("Telemetry UDP receiver started on port " + udpLocalPort + " with interval " + interval + "ms");
+        try {
+            socket = new DatagramSocket(udpLocalPort, InetAddress.getByName("0.0.0.0"));
+            String targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
+            
+            logger.info("Telemetry UDP receiver started on port " + udpLocalPort + ". Filtering for IP: " + targetIp);
 
             byte[] buffer = new byte[128];
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
 
-            while (true) {
-                socket.receive(packet);
+            while (running) {
+                try {
+                    socket.receive(packet);
 
-                frameProcessor.processData(Arrays.copyOf(packet.getData(), packet.getLength()), frame -> {
-                    processFrame(frame);
-
-                    if (frame.isTelemetry()) {
-                        FlightConfigService.getInstance().getFlightStatus().setNowLastPacket();
+                    String senderIp = packet.getAddress().getHostAddress();
+                    if (targetIp != null && !targetIp.equals(senderIp)) {
+                        continue;
                     }
-                });
 
-                Thread.sleep(interval);
+                    frameProcessor.processData(Arrays.copyOf(packet.getData(), packet.getLength()), frame -> {
+                        processFrame(frame);
+                        if (frame.isTelemetry()) {
+                            FlightConfigService.getInstance().getFlightStatus().setNowLastPacket();
+                        }
+                    });
+
+                    Thread.sleep(interval);
+                } catch (Exception e) {
+                    if (!running) break; 
+                    logger.severe("Error in processing loop: " + e.getMessage());
+                }
             }
         } catch (Exception e) {
-            logger.severe(e.getMessage());
+            logger.severe("Could not bind socket: " + e.getMessage());
+        } finally {
+            if (socket != null && !socket.isClosed()) {
+                socket.close();
+            }
         }
     }
 
     private void processFrame(CRSFFrame frame) {
         if (frame instanceof AttitudeFrame) {
-            // AttitudeFrame processing
             AttitudeFrame attitudeFrame = (AttitudeFrame) frame;
-
             FlightConfigService.getInstance().getFlightStatus().setPitch(attitudeFrame.getPitch());
             FlightConfigService.getInstance().getFlightStatus().setRoll(attitudeFrame.getRoll());
             FlightConfigService.getInstance().getFlightStatus().setYaw(attitudeFrame.getYaw());
-
             FlightConfigService.getInstance().getFlightStatus().setHeading(attitudeFrame.getYaw());
         } else if (frame instanceof BatteryFrame) {
-            // BatteryFrame processing
             BatteryFrame batteryFrame = (BatteryFrame) frame;
-
             FlightConfigService.getInstance().getFlightStatus().setVoltage(batteryFrame.getVoltage());
             FlightConfigService.getInstance().getFlightStatus().setCurrent(batteryFrame.getCurrent());
             FlightConfigService.getInstance().getFlightStatus().setFuel(batteryFrame.getFuel());
             FlightConfigService.getInstance().getFlightStatus().setRemaining(batteryFrame.getRemaining());
         } else if (frame instanceof FlightModeFrame) {
-            // FlightModeFrame processing
             FlightModeFrame flightModeFrame = (FlightModeFrame) frame;
+            String rawMode = flightModeFrame.getMode();
+            
+            if (rawMode != null) {
+                String displayMode = rawMode.toUpperCase();
 
-            FlightConfigService.getInstance().getFlightStatus().setFlightMode(flightModeFrame.getMode());
+                if (displayMode.contains("AIR") || displayMode.contains("ACRO")) {
+                    displayMode = "ACRO";
+                } else if (displayMode.contains("STAB") || displayMode.contains("ANGLE")) {
+                    displayMode = "ANGLE";
+                } else if (displayMode.contains("!FS!") || displayMode.contains("FS")) {
+                    displayMode = "FAILSAFE";
+                } else if (displayMode.contains("RTH")) {
+                    displayMode = "RTH";
+                }
+
+                FlightConfigService.getInstance().getFlightStatus().setFlightMode(displayMode);
+            }
         } else if (frame instanceof GPSFrame) {
-            // GPSFrame processing
             GPSFrame gpsFrame = (GPSFrame) frame;
-
             FlightConfigService.getInstance().getFlightStatus().setLatitude(gpsFrame.getLatitude());
             FlightConfigService.getInstance().getFlightStatus().setLongitude(gpsFrame.getLongitude());
             FlightConfigService.getInstance().getFlightStatus().setGroundSpeed(gpsFrame.getGroundSpeed());
@@ -101,5 +131,4 @@ public class FrameReceiverService {
             FlightConfigService.getInstance().getFlightStatus().setSatellites(gpsFrame.getSatellites());
         }
     }
-
 }
