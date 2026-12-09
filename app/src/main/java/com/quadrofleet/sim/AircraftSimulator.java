@@ -1,5 +1,10 @@
 package com.quadrofleet.sim;
 
+import com.sun.jna.Platform;
+import com.sun.jna.platform.win32.Kernel32;
+import com.sun.jna.platform.win32.WinNT;
+import com.sun.jna.platform.win32.Wincon;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.BindException;
@@ -212,7 +217,10 @@ public final class AircraftSimulator {
                 if (cfg.lineMode) {
                     System.out.println(line);
                 } else {
-                    int pad = Math.max(0, lastLineLength - line.length());
+                    // Never reach the window edge: a wrapped line makes every redraw scroll the console.
+                    int max = consoleWidth() - 1;
+                    if (line.length() > max) line = line.substring(0, max);
+                    int pad = Math.max(0, Math.min(lastLineLength, max) - line.length());
                     System.out.print("\r" + line + " ".repeat(pad));
                     System.out.flush();
                     lastLineLength = line.length();
@@ -235,15 +243,7 @@ public final class AircraftSimulator {
         } else {
             b.append(String.format(Locale.ROOT, "RX %2dHz %4.1f+-%.1fms", s.hz(), s.meanIntervalMs(), s.jitterMs()));
         }
-        int[] ch = rawUnits ? s.raw() : s.micros();
-        if (ch != null) {
-            b.append(String.format(Locale.ROOT, " | R%4d P%4d Y%4d T%4d | A1 %4d A2 %4d A3 %4d A4 %4d",
-                    ch[0], ch[1], ch[3], ch[2], ch[4], ch[5], ch[6], ch[7]));
-        }
-        b.append(" | ").append(m.mode());
-        if (!m.armed() && !m.armBlockReason().isEmpty()) b.append('(').append(m.armBlockReason()).append(')');
-        b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
-        b.append(String.format(Locale.ROOT, " | L%d%% J%d", impairment.lossPercent(), impairment.jitterMs()));
+        // Blackout goes near the front so a narrow window never cuts it off.
         long v = impairment.blackoutRemainingMs(LinkImpairment.Channel.VIDEO);
         long t = impairment.blackoutRemainingMs(LinkImpairment.Channel.TELEMETRY);
         long c = impairment.blackoutRemainingMs(LinkImpairment.Channel.CONTROL);
@@ -253,7 +253,40 @@ public final class AircraftSimulator {
             if (t > 0) b.append(String.format(Locale.ROOT, " t%.1f", t / 1000.0));
             if (c > 0) b.append(String.format(Locale.ROOT, " c%.1f", c / 1000.0));
         }
+        int[] ch = rawUnits ? s.raw() : s.micros();
+        if (ch != null) {
+            b.append(String.format(Locale.ROOT, " | R%4d P%4d Y%4d T%4d | A1 %4d A2 %4d A3 %4d A4 %4d",
+                    ch[0], ch[1], ch[3], ch[2], ch[4], ch[5], ch[6], ch[7]));
+        }
+        b.append(" | ").append(m.mode());
+        if (!m.armed() && !m.armBlockReason().isEmpty()) b.append('(').append(m.armBlockReason()).append(')');
+        b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
+        b.append(String.format(Locale.ROOT, " | L%d%% J%d | ? help", impairment.lossPercent(), impairment.jitterMs()));
         return b.toString();
+    }
+
+    /** Visible console width in columns (Windows console API, then COLUMNS, then 120). */
+    private static int consoleWidth() {
+        if (Platform.isWindows()) {
+            try {
+                Kernel32 k = Kernel32.INSTANCE;
+                WinNT.HANDLE out = k.GetStdHandle(Wincon.STD_OUTPUT_HANDLE);
+                Wincon.CONSOLE_SCREEN_BUFFER_INFO info = new Wincon.CONSOLE_SCREEN_BUFFER_INFO();
+                if (k.GetConsoleScreenBufferInfo(out, info)) {
+                    int w = info.srWindow.Right - info.srWindow.Left + 1;
+                    if (w >= 20) return w;
+                }
+            } catch (Throwable ignored) {
+                // fall through
+            }
+        }
+        try {
+            int cols = Integer.parseInt(System.getenv().getOrDefault("COLUMNS", ""));
+            if (cols >= 20) return cols;
+        } catch (NumberFormatException ignored) {
+            // fall through
+        }
+        return 120;
     }
 
     private void maybeShowHint() {
@@ -269,7 +302,7 @@ public final class AircraftSimulator {
     private void message(String text) {
         synchronized (CONSOLE) {
             if (!cfg.lineMode) {
-                System.out.print("\r" + " ".repeat(lastLineLength) + "\r");
+                System.out.print("\r" + " ".repeat(Math.min(lastLineLength, consoleWidth() - 1)) + "\r");
                 lastLineLength = 0;
             }
             System.out.println(text);
