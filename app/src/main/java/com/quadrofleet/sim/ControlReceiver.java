@@ -11,9 +11,6 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -32,12 +29,8 @@ final class ControlReceiver implements AutoCloseable {
     private final LinkImpairment impairment;
     private final FrameProcessor processor = new FrameProcessor();
     private final Thread thread;
-    // Decoding runs on one thread so the fixed link delay can hold packets back without reordering them.
-    private final ScheduledExecutorService decoder = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "sim-control-decode");
-        t.setDaemon(true);
-        return t;
-    });
+    // Decoding runs on one in-order delay line, so the link delay holds packets back without reordering them.
+    private final DelayLine decoder = new DelayLine("sim-control-delay");
     private volatile boolean running = true;
 
     // stats (guarded by this)
@@ -90,7 +83,7 @@ final class ControlReceiver implements AutoCloseable {
             }
             byte[] data = Arrays.copyOf(packet.getData(), packet.getLength());
             String source = packet.getAddress().getHostAddress() + ":" + packet.getPort();
-            decoder.schedule(() -> decode(data, source), impairment.delayMs(), TimeUnit.MILLISECONDS);
+            decoder.submit(impairment.delayMs() * 1_000_000L, () -> decode(data, source));
         }
     }
 
@@ -170,7 +163,7 @@ final class ControlReceiver implements AutoCloseable {
     @Override
     public void close() {
         running = false;
-        decoder.shutdownNow();
+        decoder.close();
         socket.close();
     }
 

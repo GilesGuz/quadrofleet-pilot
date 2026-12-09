@@ -13,7 +13,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Simulated cellular impairments: timed blackouts (tower handoff), random loss, a fixed one-way delay
- * and random extra delay (jitter). Loss and jitter apply to outbound video and telemetry; the fixed
+ * and random extra delay (jitter). Jitter keeps packets in order, as a cellular bearer does; the
+ * optional reorder mode lets packets overtake each other as a worst case. Loss and jitter apply to
+ * outbound video and telemetry; the fixed
  * delay also holds back inbound control (see ControlReceiver), so the round trip is twice the delay.
  * Blackouts can also drop inbound control.
  */
@@ -24,14 +26,18 @@ final class LinkImpairment implements AutoCloseable {
     private final Map<Channel, AtomicLong> blackoutUntilMs = new EnumMap<>(Channel.class);
     private final Map<Channel, AtomicLong> sent = new EnumMap<>(Channel.class);
     private final Map<Channel, AtomicLong> dropped = new EnumMap<>(Channel.class);
-    private final ScheduledExecutorService delayer = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "sim-jitter");
+    // In-order delivery (normal): one FIFO delay line per outbound channel.
+    private final Map<Channel, DelayLine> lines = new EnumMap<>(Channel.class);
+    // Reorder mode: each packet is scheduled independently and may overtake others.
+    private final ScheduledExecutorService shuffler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "sim-reorder");
         t.setDaemon(true);
         return t;
     });
 
     private volatile int lossPercent = 0;
     private volatile int jitterMs = 0;
+    private volatile boolean reorder = false;
     private volatile int delayMs = 0;
 
     LinkImpairment() {
@@ -40,6 +46,8 @@ final class LinkImpairment implements AutoCloseable {
             sent.put(c, new AtomicLong());
             dropped.put(c, new AtomicLong());
         }
+        lines.put(Channel.VIDEO, new DelayLine("sim-delay-video"));
+        lines.put(Channel.TELEMETRY, new DelayLine("sim-delay-telemetry"));
     }
 
     void blackout(long durationMs, Channel... channels) {
@@ -63,6 +71,15 @@ final class LinkImpairment implements AutoCloseable {
 
     void setJitterMs(int ms) {
         jitterMs = Math.max(0, Math.min(5000, ms));
+    }
+
+    /** true: each packet gets its own random delay and may overtake others; false: order is preserved. */
+    void setReorder(boolean on) {
+        reorder = on;
+    }
+
+    boolean reorder() {
+        return reorder;
     }
 
     void setDelayMs(int ms) {
@@ -96,7 +113,8 @@ final class LinkImpairment implements AutoCloseable {
 
     /**
      * Sends one datagram through the impairment model. Blackout and loss drop it; it is then held for the
-     * fixed delay plus a random 0..jitterMs, which can reorder packets the way a congested cellular link does.
+     * fixed delay plus a random 0..jitterMs. Normally a packet is never released before the one sent ahead
+     * of it (in-order delivery, like a cellular bearer); in reorder mode it can be.
      */
     void send(Channel c, DatagramSocket socket, byte[] data, int length, InetSocketAddress dest) {
         if (isBlackedOut(c)) {
@@ -116,8 +134,14 @@ final class LinkImpairment implements AutoCloseable {
             return;
         }
         byte[] copy = java.util.Arrays.copyOf(data, length);
-        delayer.schedule(() -> transmit(c, socket, copy, copy.length, dest),
-                delay + (jitter > 0 ? rnd.nextInt(jitter + 1) : 0), TimeUnit.MILLISECONDS);
+        long delayNs = (delay + (jitter > 0 ? rnd.nextInt(jitter + 1) : 0)) * 1_000_000L;
+        Runnable sendIt = () -> transmit(c, socket, copy, copy.length, dest);
+        DelayLine line = lines.get(c);
+        if (reorder || line == null) {
+            shuffler.schedule(sendIt, delayNs, TimeUnit.NANOSECONDS);
+        } else {
+            line.submit(delayNs, sendIt);
+        }
     }
 
     private void transmit(Channel c, DatagramSocket socket, byte[] data, int length, InetSocketAddress dest) {
@@ -131,6 +155,7 @@ final class LinkImpairment implements AutoCloseable {
 
     @Override
     public void close() {
-        delayer.shutdownNow();
+        shuffler.shutdownNow();
+        lines.values().forEach(DelayLine::close);
     }
 }

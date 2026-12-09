@@ -30,7 +30,8 @@ public final class AircraftSimulator {
               hv [s]   blackout video only          ht [s]   blackout telemetry only (CRSF + OpenIPC)
               d <ms>   fixed link delay each way (round trip = 2x), e.g. d 0, d 60
               l <pct>  packet loss on outbound video + telemetry, e.g. l 0, l 10, l 25
-              j <ms>   random extra delay 0..ms on outbound video + telemetry, e.g. j 0, j 80
+              j <ms>   random extra delay 0..ms on outbound video + telemetry, in order, e.g. j 0, j 40
+              jr <ms>  like j, but packets may arrive out of order (worst case; the station has no jitter buffer)
               s        poll the station's /health        r   reset stall/jitter counters
               u        toggle microseconds / raw CRSF    i   details (video, counters)
               ?        this help                         q   quit""";
@@ -162,9 +163,11 @@ public final class AircraftSimulator {
                     impairment.setLossPercent(Integer.parseInt(require(arg, "l <percent>")));
                     return "packet loss " + impairment.lossPercent() + "% on outbound video + telemetry";
                 }
-                case "j" -> {
-                    impairment.setJitterMs(Integer.parseInt(require(arg, "j <ms>")));
-                    return "jitter 0.." + impairment.jitterMs() + " ms extra on outbound video + telemetry";
+                case "j", "jr" -> {
+                    impairment.setJitterMs(Integer.parseInt(require(arg, op + " <ms>")));
+                    impairment.setReorder(op.equals("jr"));
+                    return "jitter 0.." + impairment.jitterMs() + " ms extra on outbound video + telemetry, "
+                            + (impairment.reorder() ? "packets may arrive OUT OF ORDER" : "packets stay in order");
                 }
                 case "s" -> {
                     return health.poll();
@@ -206,14 +209,15 @@ public final class AircraftSimulator {
                         control   frames %d from %s, malformed %d, CRC errors %d, dropped by blackout %d
                         telemetry sent %d, dropped %d     video %s: sent %d, dropped %d, frames drawn %d
                         model     %s%s  roll %.1f pitch %.1f hdg %.0f  alt %.1f m  speed %.1f m/s  %.2f V %.1f A %d mAh %d%%
-                        impair    delay %d ms each way, loss %d%%, jitter 0..%d ms""",
+                        impair    delay %d ms each way, loss %d%%, jitter 0..%d ms%s""",
                 s.frames(), s.source(), s.malformed(), s.crcErrors(), impairment.dropped(LinkImpairment.Channel.CONTROL),
                 impairment.sent(LinkImpairment.Channel.TELEMETRY), impairment.dropped(LinkImpairment.Channel.TELEMETRY),
                 video == null ? "off" : video.status(), impairment.sent(LinkImpairment.Channel.VIDEO),
                 impairment.dropped(LinkImpairment.Channel.VIDEO), video == null ? 0 : video.framesRendered(),
                 m.mode(), m.armBlockReason().isEmpty() ? "" : " (blocked: " + m.armBlockReason() + ")",
                 m.rollDeg(), m.pitchDeg(), m.headingDeg(), m.altM(), m.speedMs(), m.volts(), m.amps(), m.usedMah(),
-                m.remainingPct(), impairment.delayMs(), impairment.lossPercent(), impairment.jitterMs());
+                m.remainingPct(), impairment.delayMs(), impairment.lossPercent(), impairment.jitterMs(),
+                impairment.reorder() ? " (reordering)" : " (in order)");
     }
 
     private void printStatus() {
@@ -267,8 +271,8 @@ public final class AircraftSimulator {
         b.append(" | ").append(m.mode());
         if (!m.armed() && !m.armBlockReason().isEmpty()) b.append('(').append(m.armBlockReason()).append(')');
         b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
-        b.append(String.format(Locale.ROOT, " | D%d L%d%% J%d | ? help", impairment.delayMs(),
-                impairment.lossPercent(), impairment.jitterMs()));
+        b.append(String.format(Locale.ROOT, " | D%d L%d%% J%d%s | ? help", impairment.delayMs(),
+                impairment.lossPercent(), impairment.jitterMs(), impairment.reorder() ? "r" : ""));
         return b.toString();
     }
 

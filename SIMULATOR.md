@@ -42,7 +42,8 @@ Type a command, then press Enter. The status line may overwrite what you type; t
 | `d <ms>` | fixed link delay each way, e.g. `d 60` (round trip about 120 ms plus encoding and display) |
 | `hv [s]` / `ht [s]` | blackout video only / telemetry only |
 | `l 0` / `l 10` / `l 25` | random loss % on outbound video and telemetry |
-| `j <ms>` | random extra 0..ms delay (and reordering) on outbound video and telemetry |
+| `j <ms>` | random extra 0..ms delay on outbound video and telemetry; packets stay in order, like a real cellular link |
+| `jr <ms>` | same, but packets may arrive out of order: a worst case. The station has no jitter buffer, so the picture breaks up |
 | `s` | poll the station's `/health` and print how old each timestamp is |
 | `r` | reset stall and jitter counters |
 | `u` | toggle microseconds / raw CRSF ticks (raw matches Wireshark captures) |
