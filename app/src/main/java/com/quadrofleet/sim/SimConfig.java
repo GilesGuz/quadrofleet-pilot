@@ -18,18 +18,18 @@ final class SimConfig {
     String healthUrl = "http://localhost:8090/health";
 
     boolean video = true;
+    boolean scene = true;         // 3D view; --pattern switches to the GStreamer test pattern
     String encoder = null;        // full encoder element string override, e.g. "x265enc bitrate=800"
-    int width = 1280;
-    int height = 720;
+    int width = 640;
+    int height = 360;
     int fps = 30;
-    int bitrateKbps = 1500;
+    int bitrateKbps = 1000;
 
     boolean lineMode = false;     // print a new status line each second (for Gradle-hosted runs)
     double lat = 0.0;
     double lon = 0.0;
     int cells = 1;
     int capacityMah = 450;
-    int modeAux = 2;              // AUX channel (1-4) that selects STAB/AIR; AUX1 is ARM
 
     static SimConfig parse(String[] args) {
         SimConfig c = new SimConfig();
@@ -44,6 +44,7 @@ final class SimConfig {
                 case "--video-in-port" -> c.videoInPort = intArg(args, ++i, a);
                 case "--health" -> c.healthUrl = next(args, ++i, a);
                 case "--no-video" -> c.video = false;
+                case "--pattern" -> c.scene = false;
                 case "--encoder" -> c.encoder = next(args, ++i, a);
                 case "--size" -> {
                     String[] wh = next(args, ++i, a).toLowerCase().split("x");
@@ -57,7 +58,6 @@ final class SimConfig {
                 case "--lon" -> c.lon = Double.parseDouble(next(args, ++i, a));
                 case "--cells" -> c.cells = intArg(args, ++i, a);
                 case "--capacity" -> c.capacityMah = intArg(args, ++i, a);
-                case "--mode-aux" -> c.modeAux = Math.max(1, Math.min(4, intArg(args, ++i, a)));
                 case "--help", "-h" -> {
                     printUsage();
                     System.exit(0);
@@ -65,6 +65,10 @@ final class SimConfig {
                 default -> throw new IllegalArgumentException("Unknown option: " + a + " (try --help)");
             }
         }
+        // Raw BGR rows must be a multiple of 4 bytes for rawvideoparse, and encoders want even sizes.
+        c.width = Math.max(64, c.width - c.width % 4);
+        c.height = Math.max(64, c.height - c.height % 2);
+        c.fps = Math.max(5, Math.min(60, c.fps));
         return c;
     }
 
@@ -80,11 +84,11 @@ final class SimConfig {
                   --video-in-port <p>     local port gst-launch sends to (default 10950)
                   --health <url>          station health URL (default http://localhost:8090/health)
                   --no-video              do not start gst-launch
+                  --pattern               GStreamer test pattern instead of the 3D view
                   --encoder "<element>"   H.265 encoder element and properties to use instead of auto-detect
-                  --size WxH --fps N --bitrate KBPS   test pattern settings (default 1280x720, 30, 1500)
+                  --size WxH --fps N --bitrate KBPS   video settings (default 640x360, 30, 1000)
                   --lat D --lon D         simulated start position (default 0, 0)
                   --cells N --capacity MAH          battery (default 1S, 450 mAh)
-                  --mode-aux N            AUX channel 1-4 selecting STAB/AIR (default 2; AUX1 is ARM)
                   --lines                 print one status line per second instead of redrawing
                 """);
     }

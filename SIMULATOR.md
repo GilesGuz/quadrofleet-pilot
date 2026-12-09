@@ -27,7 +27,7 @@ No file changes. With a plain `gradlew.bat run`, the station sends control to it
 | CRSF channels (50 Hz) | station → simulator UDP 2225 |
 | CRSF telemetry | simulator → station UDP 2223 |
 | OpenIPC status (1 Hz) | simulator → station UDP 2224 |
-| H.265 RTP video | gst-launch → simulator 10950 → (impairments) → station 10900 |
+| H.265 RTP video | simulator renders frames → gst-launch (local TCP) → simulator 10950 → (impairments) → station 10900 |
 | Health | simulator → `http://localhost:8090/health` |
 
 Windows Firewall does not filter loopback traffic.
@@ -39,9 +39,10 @@ Type a command, then press Enter. The status line may overwrite what you type; t
 | Command | Effect |
 |---|---|
 | `h [s]` | tower handoff: blackout video, telemetry and control for s seconds (default 3) |
+| `d <ms>` | fixed link delay each way, e.g. `d 60` (round trip about 120 ms plus encoding and display) |
 | `hv [s]` / `ht [s]` | blackout video only / telemetry only |
 | `l 0` / `l 10` / `l 25` | random loss % on outbound video and telemetry |
-| `j <ms>` | random 0..ms delay (and reordering) on outbound video and telemetry |
+| `j <ms>` | random extra 0..ms delay (and reordering) on outbound video and telemetry |
 | `s` | poll the station's `/health` and print how old each timestamp is |
 | `r` | reset stall and jitter counters |
 | `u` | toggle microseconds / raw CRSF ticks (raw matches Wireshark captures) |
@@ -50,21 +51,30 @@ Type a command, then press Enter. The status line may overwrite what you type; t
 
 ## What the simulated aircraft does
 
-- **Arming:** AUX1 above 1500 µs arms only on a low-to-high edge with throttle below 1050 µs. It never arms if AUX1 is already high in the first frame received, which is Betaflight's ARMSWITCH rule.
-- **Mode:** AUX2 selects `STAB` or `AIR` (`--mode-aux N` picks another AUX channel). The mode string ends with `*` while disarmed, as Betaflight sends it.
-- **Failsafe:** with no control for 300 ms the mode shows `!FS!`. After 1.5 s the model disarms (Betaflight "Drop") and needs an AUX1 toggle to re-arm.
-- **Movement:** sticks tilt the attitude, yaw turns the heading, throttle above about 45% climbs, and pitch forward moves the GPS position.
+**The video is a simple 3D view from the aircraft's camera:** sky, ground with a 10 m grid, a landing pad at the start point, trees, houses, masts, and a row of orange marker poles leading north. The camera is tilted up 15°. A small clock and frame counter (left edge) stop when the picture freezes. `--pattern` switches back to the GStreamer test pattern.
+
+**Flying (Angle mode only, for relaxed cruising):**
+- **Sticks:** they set the tilt angle (up to 45°), and the aircraft self-levels when you let go.
+- **Throttle:** mid throttle (1500 µs) hovers; above it climbs, below it sinks.
+- **Speed:** top speed is about 20 m/s at full tilt.
+
+**Arming and failsafe (Betaflight-like):**
+- **Arming:** AUX1 above 1500 µs arms only on a low-to-high edge with throttle below 1050 µs. It never arms if AUX1 is already high in the first frame received (Betaflight's ARMSWITCH rule).
+- **Mode string:** always `STAB`, ending with `*` while disarmed.
+- **Failsafe:** with no control for 300 ms the mode shows `!FS!`. After 1.5 s the aircraft disarms and falls (Betaflight "Drop") and needs an AUX1 toggle to re-arm.
 - **Battery:** drains slowly (`--cells`, `--capacity`).
+
+**Packet loss is harsh on purpose:** plain UDP video has no error correction. At 10% loss almost every keyframe loses a packet, so the picture turns to grey smears and stays that way until the loss stops. That is how the real link would behave too.
 
 ## What you should expect the station to show
 
 These are real station or library behaviours that the simulator exposes on purpose:
 
 - **Armed indicator:** the OSD always shows DISARMED, because the station never decodes the armed state.
-- **Mode rewrite:** the station rewrites `STAB*` to `ANGLE`, so the disarmed marker disappears.
+- **Mode rewrite:** the station rewrites `STAB` and `STAB*` both to `ANGLE`, so the disarmed marker disappears.
 - **Ground speed:** reads about 36% of the true value (jcrsf 0.0.2 scaling).
 - **Pitch:** can be off by up to about 1.5° (jcrsf 0.0.2 byte offset).
-- **Frozen video:** during a video blackout the last frame stays on screen with no warning. The burned-in running time (top left) and clock (top right) stop, which is how you tell a frozen picture from a still scene.
+- **Frozen video:** during a video blackout the last frame stays on screen with no warning. The burned-in clock and frame counter stop, which is how you tell a frozen picture from a still scene.
 
 ## Video encoder
 
@@ -78,4 +88,4 @@ If none starts, it prints why and keeps running without video. Override the enco
 
 ## Options
 
-Run `run-sim.bat --help`. Common ones: `--no-video`, `--size 640x360`, `--fps 30`, `--bitrate 800`, `--lat 45.0 --lon -75.0`, `--cells 1 --capacity 450`.
+Run `run-sim.bat --help`. Common ones: `--pattern`, `--no-video`, `--size 960x540`, `--fps 30`, `--bitrate 1500`, `--lat 45.0 --lon -75.0`, `--cells 1 --capacity 450`. Defaults are 640x360 at 30 fps and 1000 kbps.

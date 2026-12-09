@@ -12,8 +12,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Simulated cellular impairments: timed blackouts (tower handoff), random loss and random delay.
- * Loss and jitter apply to outbound video and telemetry. Blackouts can also drop inbound control.
+ * Simulated cellular impairments: timed blackouts (tower handoff), random loss, a fixed one-way delay
+ * and random extra delay (jitter). Loss and jitter apply to outbound video and telemetry; the fixed
+ * delay also holds back inbound control (see ControlReceiver), so the round trip is twice the delay.
+ * Blackouts can also drop inbound control.
  */
 final class LinkImpairment implements AutoCloseable {
 
@@ -30,6 +32,7 @@ final class LinkImpairment implements AutoCloseable {
 
     private volatile int lossPercent = 0;
     private volatile int jitterMs = 0;
+    private volatile int delayMs = 0;
 
     LinkImpairment() {
         for (Channel c : Channel.values()) {
@@ -62,6 +65,14 @@ final class LinkImpairment implements AutoCloseable {
         jitterMs = Math.max(0, Math.min(5000, ms));
     }
 
+    void setDelayMs(int ms) {
+        delayMs = Math.max(0, Math.min(5000, ms));
+    }
+
+    int delayMs() {
+        return delayMs;
+    }
+
     int lossPercent() {
         return lossPercent;
     }
@@ -84,8 +95,8 @@ final class LinkImpairment implements AutoCloseable {
     }
 
     /**
-     * Sends one datagram through the impairment model. Blackout and loss drop it; jitter delays it by a
-     * random 0..jitterMs, which can reorder packets the way a congested cellular link does.
+     * Sends one datagram through the impairment model. Blackout and loss drop it; it is then held for the
+     * fixed delay plus a random 0..jitterMs, which can reorder packets the way a congested cellular link does.
      */
     void send(Channel c, DatagramSocket socket, byte[] data, int length, InetSocketAddress dest) {
         if (isBlackedOut(c)) {
@@ -99,13 +110,14 @@ final class LinkImpairment implements AutoCloseable {
             return;
         }
         int jitter = jitterMs;
-        if (jitter <= 0) {
+        int delay = delayMs;
+        if (jitter <= 0 && delay <= 0) {
             transmit(c, socket, data, length, dest);
             return;
         }
         byte[] copy = java.util.Arrays.copyOf(data, length);
         delayer.schedule(() -> transmit(c, socket, copy, copy.length, dest),
-                rnd.nextInt(jitter + 1), TimeUnit.MILLISECONDS);
+                delay + (jitter > 0 ? rnd.nextInt(jitter + 1) : 0), TimeUnit.MILLISECONDS);
     }
 
     private void transmit(Channel c, DatagramSocket socket, byte[] data, int length, InetSocketAddress dest) {

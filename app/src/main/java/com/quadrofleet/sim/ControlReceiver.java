@@ -11,11 +11,15 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Receives CRSF RC_CHANNELS_PACKED frames from the station and decodes them with jcrsf, the same
- * library FrameSenderService encodes with. Tracks arrival rate, inter-packet jitter and stalls.
+ * library FrameSenderService encodes with. Tracks arrival rate, inter-packet jitter and stalls as the
+ * simulated aircraft sees them, i.e. after the simulated link delay.
  */
 final class ControlReceiver implements AutoCloseable {
 
@@ -28,6 +32,12 @@ final class ControlReceiver implements AutoCloseable {
     private final LinkImpairment impairment;
     private final FrameProcessor processor = new FrameProcessor();
     private final Thread thread;
+    // Decoding runs on one thread so the fixed link delay can hold packets back without reordering them.
+    private final ScheduledExecutorService decoder = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "sim-control-decode");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile boolean running = true;
 
     // stats (guarded by this)
@@ -80,14 +90,18 @@ final class ControlReceiver implements AutoCloseable {
             }
             byte[] data = Arrays.copyOf(packet.getData(), packet.getLength());
             String source = packet.getAddress().getHostAddress() + ":" + packet.getPort();
-            processor.processData(data, frame -> {
-                if (frame instanceof ChannelsFrame cf) {
-                    onChannels(cf, source);
-                } else {
-                    malformed.incrementAndGet();
-                }
-            });
+            decoder.schedule(() -> decode(data, source), impairment.delayMs(), TimeUnit.MILLISECONDS);
         }
+    }
+
+    private void decode(byte[] data, String source) {
+        processor.processData(data, frame -> {
+            if (frame instanceof ChannelsFrame cf) {
+                onChannels(cf, source);
+            } else {
+                malformed.incrementAndGet();
+            }
+        });
     }
 
     private void onChannels(ChannelsFrame cf, String source) {
@@ -156,6 +170,7 @@ final class ControlReceiver implements AutoCloseable {
     @Override
     public void close() {
         running = false;
+        decoder.shutdownNow();
         socket.close();
     }
 

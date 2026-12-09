@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /**
- * Steps the flight model every 50 ms and sends one CRSF frame per datagram to the station
+ * Advances the flight model every 50 ms and sends one CRSF frame per datagram to the station
  * (attitude 20 Hz, flight mode and GPS 5 Hz, battery 2 Hz), plus an OpenIPC status line once a second.
  */
 final class TelemetrySender implements AutoCloseable {
@@ -33,7 +33,6 @@ final class TelemetrySender implements AutoCloseable {
     });
 
     private long tick;
-    private long lastStepNs;
     private long lastControlBytes, lastVideoBytes, lastOipcNs;
     private double cameraTempC = 45;
     private int rssi = 72, snr = 24;
@@ -50,8 +49,7 @@ final class TelemetrySender implements AutoCloseable {
     }
 
     void start() {
-        lastStepNs = System.nanoTime();
-        lastOipcNs = lastStepNs;
+        lastOipcNs = System.nanoTime();
         scheduler.scheduleAtFixedRate(this::safeTick, 0, TICK_MS, TimeUnit.MILLISECONDS);
     }
 
@@ -65,9 +63,7 @@ final class TelemetrySender implements AutoCloseable {
 
     private void tickOnce() {
         long now = System.nanoTime();
-        double dt = Math.min(0.5, (now - lastStepNs) / 1e9);
-        lastStepNs = now;
-        model.step(dt, now);
+        model.advance(now);
         FlightModel.Snapshot s = model.snapshot(now);
 
         sendCrsf(CrsfTelemetry.attitude(Math.toRadians(s.pitchDeg()), Math.toRadians(s.rollDeg()),

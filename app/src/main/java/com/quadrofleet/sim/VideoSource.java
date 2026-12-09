@@ -6,12 +6,17 @@ import com.sun.jna.Platform;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -21,8 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Runs gst-launch-1.0 to produce an H.265 RTP test stream with time overlays, receives it on a local
- * port and forwards each datagram to the station through {@link LinkImpairment}.
+ * Runs gst-launch-1.0 to encode H.265 RTP video, receives it on a local port and forwards each datagram
+ * to the station through {@link LinkImpairment}. The picture is the simple 3D view from
+ * {@link SceneRenderer} (fed over local TCP), or with --pattern a test pattern with time overlays.
  *
  * <p>gst-launch is located with the station's own detection ({@link Utils#findWindowsLocation()},
  * i.e. the GSTREAMER_1_0_ROOT_* variables), falling back to PATH.
@@ -46,21 +52,29 @@ final class VideoSource implements AutoCloseable {
 
     private final SimConfig cfg;
     private final LinkImpairment impairment;
+    private final FlightModel model;
     private final AtomicLong bytesForwarded = new AtomicLong();
+    private final AtomicLong framesRendered = new AtomicLong();
     private final Deque<String> gstOutput = new ArrayDeque<>();
     private volatile Process process;
     private volatile boolean running = true;
     private DatagramSocket inSocket;
     private DatagramSocket outSocket;
+    private ServerSocket sceneServer;
     private volatile String status = "off";
 
-    VideoSource(SimConfig cfg, LinkImpairment impairment) {
+    VideoSource(SimConfig cfg, LinkImpairment impairment, FlightModel model) {
         this.cfg = cfg;
         this.impairment = impairment;
+        this.model = model;
     }
 
     long bytesForwarded() {
         return bytesForwarded.get();
+    }
+
+    long framesRendered() {
+        return framesRendered.get();
     }
 
     String status() {
@@ -87,10 +101,33 @@ final class VideoSource implements AutoCloseable {
         String binDir = gstBinDir();
         String launch = exe(binDir, "gst-launch-1.0");
         String inspect = exe(binDir, "gst-inspect-1.0");
-        boolean overlays = elementExists(inspect, binDir, "timeoverlay") && elementExists(inspect, binDir, "clockoverlay");
-        if (!overlays) {
-            System.out.println("[video] timeoverlay/clockoverlay not found (GStreamer 'pango' plugin); "
-                    + "streaming without the burned-in clock.");
+
+        boolean scene = cfg.scene;
+        if (scene && !(elementExists(inspect, binDir, "tcpclientsrc") && elementExists(inspect, binDir, "rawvideoparse"))) {
+            System.out.println("[video] tcpclientsrc/rawvideoparse not found; showing the test pattern instead of the 3D view.");
+            scene = false;
+        }
+        if (scene) {
+            try {
+                sceneServer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                sceneServer.setSoTimeout(1000);
+            } catch (Exception e) {
+                System.out.println("[video] cannot open a local port for frames (" + e.getMessage()
+                        + "); showing the test pattern instead.");
+                scene = false;
+            }
+        }
+        boolean overlays = false;
+        if (scene) {
+            Thread render = new Thread(this::renderLoop, "sim-render");
+            render.setDaemon(true);
+            render.start();
+        } else {
+            overlays = elementExists(inspect, binDir, "timeoverlay") && elementExists(inspect, binDir, "clockoverlay");
+            if (!overlays) {
+                System.out.println("[video] timeoverlay/clockoverlay not found (GStreamer 'pango' plugin); "
+                        + "streaming without the burned-in clock.");
+            }
         }
 
         List<List<String>> attempts = new ArrayList<>();
@@ -115,12 +152,12 @@ final class VideoSource implements AutoCloseable {
 
         for (List<String> encoderTokens : attempts) {
             String format = cfg.encoder != null ? null : formatFor(encoderTokens.get(0));
-            List<String> cmd = buildCommand(launch, encoderTokens, format, overlays);
+            List<String> cmd = buildCommand(launch, encoderTokens, format, overlays, scene);
             if (launch(cmd, binDir)) {
                 status = encoderTokens.get(0);
-                System.out.println("[video] streaming " + cfg.width + "x" + cfg.height + "@" + cfg.fps
-                        + " H.265 via " + encoderTokens.get(0) + " -> 127.0.0.1:" + cfg.videoInPort
-                        + " -> " + cfg.stationHost + ":" + cfg.videoPort);
+                System.out.println("[video] streaming " + (scene ? "3D view " : "test pattern ") + cfg.width + "x"
+                        + cfg.height + "@" + cfg.fps + " H.265 via " + encoderTokens.get(0) + " -> 127.0.0.1:"
+                        + cfg.videoInPort + " -> " + cfg.stationHost + ":" + cfg.videoPort);
                 return true;
             }
             System.out.println("[video] " + encoderTokens.get(0) + " failed to start:");
@@ -133,16 +170,25 @@ final class VideoSource implements AutoCloseable {
         return false;
     }
 
-    private List<String> buildCommand(String launch, List<String> encoder, String format, boolean overlays) {
+    private List<String> buildCommand(String launch, List<String> encoder, String format, boolean overlays,
+                                      boolean scene) {
         List<String> c = new ArrayList<>();
         c.add(launch);
-        c.addAll(List.of("videotestsrc", "is-live=true", "pattern=ball", "!",
-                "video/x-raw,width=" + cfg.width + ",height=" + cfg.height + ",framerate=" + cfg.fps + "/1", "!"));
+        if (scene) {
+            // Raw BGR frames from renderLoop over local TCP (binary-safe on Windows, unlike a stdin pipe).
+            // When the simulator exits the socket closes and gst-launch ends with it.
+            c.addAll(List.of("tcpclientsrc", "host=127.0.0.1", "port=" + sceneServer.getLocalPort(), "!",
+                    "rawvideoparse", "width=" + cfg.width, "height=" + cfg.height, "format=bgr",
+                    "framerate=" + cfg.fps + "/1", "!"));
+        } else {
+            c.addAll(List.of("videotestsrc", "is-live=true", "pattern=ball", "!",
+                    "video/x-raw,width=" + cfg.width + ",height=" + cfg.height + ",framerate=" + cfg.fps + "/1", "!"));
+        }
         if (overlays) {
             // Running time with milliseconds (top left) and wall clock (top right): a frozen image stops both.
-            c.addAll(List.of("timeoverlay", "halignment=left", "valignment=top", "text=SIM", "font-desc=Sans 24", "!",
+            c.addAll(List.of("timeoverlay", "halignment=left", "valignment=top", "text=SIM", "font-desc=Sans 14", "!",
                     "clockoverlay", "halignment=right", "valignment=top", "time-format=%H:%M:%S",
-                    "font-desc=Sans 24", "!"));
+                    "font-desc=Sans 14", "!"));
         }
         c.addAll(List.of("videoconvert", "!"));
         if (format != null) {
@@ -215,6 +261,44 @@ final class VideoSource implements AutoCloseable {
         }
     }
 
+    /**
+     * Serves raw frames to gst-launch's tcpclientsrc at the configured frame rate. If gst-launch goes away
+     * (or a different encoder is tried), the loop waits for the next connection.
+     */
+    private void renderLoop() {
+        SceneRenderer renderer = new SceneRenderer(cfg.width, cfg.height);
+        DateTimeFormatter clock = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
+        long frameNs = 1_000_000_000L / cfg.fps;
+        while (running) {
+            try (Socket s = sceneServer.accept()) {
+                s.setTcpNoDelay(true);
+                OutputStream out = s.getOutputStream();
+                long next = System.nanoTime();
+                while (running) {
+                    long now = System.nanoTime();
+                    model.advance(now);
+                    long n = framesRendered.incrementAndGet();
+                    out.write(renderer.render(model.snapshot(now),
+                            "SIM " + LocalTime.now().format(clock) + " #" + n));
+                    out.flush();
+                    next += frameNs;
+                    long sleepNs = next - System.nanoTime();
+                    if (sleepNs > 0) {
+                        Thread.sleep(sleepNs / 1_000_000L, (int) (sleepNs % 1_000_000L));
+                    } else if (sleepNs < -3 * frameNs) {
+                        next = System.nanoTime();   // fell behind (encoder slower than real time): don't burst
+                    }
+                }
+            } catch (SocketTimeoutException ignored) {
+                // no gst-launch connected yet
+            } catch (InterruptedException e) {
+                return;
+            } catch (Exception e) {
+                if (running) status = "renderer reconnecting";
+            }
+        }
+    }
+
     private void forwardLoop() {
         byte[] buf = new byte[65535];
         DatagramPacket packet = new DatagramPacket(buf, buf.length);
@@ -280,5 +364,12 @@ final class VideoSource implements AutoCloseable {
         }
         if (inSocket != null) inSocket.close();
         if (outSocket != null) outSocket.close();
+        if (sceneServer != null) {
+            try {
+                sceneServer.close();
+            } catch (Exception ignored) {
+                // closing anyway
+            }
+        }
     }
 }
