@@ -26,8 +26,8 @@ final class SimConfig {
     int bitrateKbps = 1000;
 
     boolean lineMode = false;     // print a new status line each second (for Gradle-hosted runs)
-    double lat = 0.0;
-    double lon = 0.0;
+    double lat = 43.0500;         // farmland in southwestern Ontario, so maps show a real place
+    double lon = -80.6500;
     int cells = 1;
     int capacityMah = 450;
 
@@ -79,11 +79,6 @@ final class SimConfig {
         c.width = Math.max(64, c.width - c.width % 4);
         c.height = Math.max(64, c.height - c.height % 2);
         c.fps = Math.max(5, Math.min(60, c.fps));
-        if (c.betaflight && c.lat == 0 && c.lon == 0) {
-            // Betaflight's GPS Rescue wants a real-looking position: farmland in southwestern Ontario
-            c.lat = 43.0500;
-            c.lon = -80.6500;
-        }
         if (c.betaflight && c.cells == 1 && !hasOption(args, "--cells")) {
             c.cells = 4;
             c.capacityMah = hasOption(args, "--capacity") ? c.capacityMah : 1300;
@@ -106,11 +101,11 @@ final class SimConfig {
                   --pattern               GStreamer test pattern instead of the 3D view
                   --encoder "<element>"   H.265 encoder element and properties to use instead of auto-detect
                   --size WxH --fps N --bitrate KBPS   video settings (default 640x360, 30, 1000)
-                  --lat D --lon D         simulated start position (default 0, 0)
+                  --lat D --lon D         start position (default 43.05, -80.65, farmland in SW Ontario)
                   --cells N --capacity MAH          battery (default 1S, 450 mAh)
                   --lines                 print one status line per second instead of redrawing
                   --betaflight            fly Betaflight SITL (see betaflight/README.md) instead of the
-                                          built-in model; default 4S 1300 mAh, start in SW Ontario
+                                          built-in model; default battery 4S 1300 mAh
                   --bf-host <host>        where SITL runs (default 127.0.0.1; implies --betaflight)
                   --bf-msp-port <p>       SITL MSP port for status (default 5762 = UART2)
                 """);

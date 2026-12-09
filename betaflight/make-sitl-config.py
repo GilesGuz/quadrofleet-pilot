@@ -8,6 +8,7 @@ Keeps what decides how the quad behaves: modes (aux), failsafe, GPS Rescue, armi
 channel map, receiver ranges. Drops what belongs to the real hardware (pins, timers, DMA, receiver
 protocol, motor protocol, sensor chips, OSD, VTX, LEDs), then adds sitl-base.txt so the simulator
 can reach SITL. Without a diff, it writes SITL defaults plus ARM on AUX1 and ANGLE always on.
+Any CLI lines in my-extra-settings.txt (same folder) are added after the diff.
 """
 import os
 import re
@@ -74,9 +75,17 @@ def main():
         out.append(line)
         kept += 1
 
+    extra = os.path.join(HERE, "my-extra-settings.txt")
+    extra_lines = read(extra) if os.path.exists(extra) else []
+    if any(l.strip().lower().startswith("aux ") for l in extra_lines):
+        has_aux = True
     if not has_aux:
         out.append("")
         out.extend(read(os.path.join(HERE, "sitl-default-modes.txt")))
+    if extra_lines:
+        out.append("")
+        out.append("# my-extra-settings.txt")
+        out.extend(l for l in extra_lines if l.strip().lower() not in ("save", "exit"))
     out.append("")
     out.extend(read(os.path.join(HERE, "sitl-base.txt")))
     out.append("")

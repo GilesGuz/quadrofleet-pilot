@@ -79,6 +79,20 @@ reapplies the diff.
 (for example 4.5) mostly applies, and settings that no longer exist are reported and skipped, but failsafe
 and GPS Rescue behaviour can differ a little between versions.
 
+## Changing settings
+
+- **CLI lines of your own:** put them in `betaflight/my-extra-settings.txt`, one per line, for example
+  `set failsafe_procedure = GPS-RESCUE`. They go in after your diff (if any) and before the simulator's
+  own lines, then `run-betaflight.bat` applies them the next time it starts. This file survives exporting
+  a fresh diff from the real quad.
+- **What is remembered:** Betaflight keeps its settings in `eeprom.bin` (in `~/quadrofleet-sitl` inside
+  WSL), the same way a real flight controller keeps them between batteries. Changes made in the
+  Configurator are kept until `my-quad-diff.txt` or `my-extra-settings.txt` changes, or you run
+  `run-betaflight.bat --reset`. Then everything is rebuilt from those files.
+- **Change settings disarmed, on the ground.** Betaflight refuses to save while armed. Saving, and leaving
+  the CLI, reboot Betaflight, which on a real quad means the motors stop. Here the window restarts it and
+  the simulator puts the quad back on the pad.
+
 ## Betaflight Configurator
 
 Open <https://app.betaflight.com> in Chrome or Edge. Turn on manual connection, enter port
@@ -107,7 +121,8 @@ Betaflight 2026.12.1 SITL, the simulator, and a scripted station, on Linux:
 
 The aircraft is a generic quad (350 g, about 30% hover throttle, thrust-to-weight 8), not your micro, and
 Betaflight's default tune flies it. GPS is perfect (12 satellites), there is no wind, and GPS altitude is
-relative to the takeoff point.
+relative to the takeoff point. It starts on farmland in southwestern Ontario (43.05, -80.65), so the
+station's map and the Configurator's GPS tab show a real place. `--lat` and `--lon` move it.
 
 ## Troubleshooting
 
