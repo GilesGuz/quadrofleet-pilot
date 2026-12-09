@@ -38,10 +38,15 @@ Type a command, then press Enter. The status line may overwrite what you type; t
 
 | Command | Effect |
 |---|---|
-| `h [s]` | tower handoff: blackout video, telemetry and control for s seconds (default 3) |
+| `sig good` / `ok` / `meh` / `bad` / `dead` | signal quality preset (see below): sets delay, jitter and loss, and fires random tower handoffs |
+| `sig off` | back to a clean link: no delay, jitter, loss or handoffs |
+| `tour [s]` | cycle good > ok > meh > bad > meh > ok, repeating, s seconds each (default 30). `tour off` stays on the current level |
+| `ho [ms]` | tower handoff now: the link freezes in both directions, nothing is lost, then everything arrives in a burst |
+| `ho fail [ms]` | failed handoff: the link is lost for about 0.5-1.4 s (or ms) and packets are dropped |
+| `h [s]` | link lost: blackout video, telemetry and control for s seconds (default 3) |
 | `d <ms>` | fixed link delay each way, e.g. `d 60` (round trip about 120 ms plus encoding and display) |
 | `hv [s]` / `ht [s]` | blackout video only / telemetry only |
-| `l 0` / `l 10` / `l 25` | random loss % on outbound video and telemetry |
+| `l 0` / `l 0.3` / `l 10` | random loss % on outbound video and telemetry (decimals allowed) |
 | `j <ms>` | random extra 0..ms delay on outbound video and telemetry; packets stay in order, like a real cellular link |
 | `jr <ms>` | same, but packets may arrive out of order: a worst case. The station has no jitter buffer, so the picture breaks up |
 | `s` | poll the station's `/health` and print how old each timestamp is |
@@ -49,6 +54,30 @@ Type a command, then press Enter. The status line may overwrite what you type; t
 | `u` | toggle microseconds / raw CRSF ticks (raw matches Wireshark captures) |
 | `i` | details: counters, encoder, model state |
 | `q` | quit (also stops gst-launch) |
+
+Typing `d`, `l`, `j` or `jr` turns the signal preset off and keeps your values.
+
+### Signal presets
+
+Rough estimates for LTE in the countryside, not measurements. Delay and jitter ramp to the new level
+over 3 seconds, the way signal fades rather than switches.
+
+| Level | Delay each way | Jitter | Loss | Handoff every | Clean handoff freeze | Failed handoffs |
+|---|---|---|---|---|---|---|
+| `good` (near a tower or town) | 30 ms | 0-10 ms | 0 | 60-120 s | 40-80 ms | none |
+| `ok` (2-3 bars) | 45 ms | 0-20 ms | 0 | 40-90 s | 50-120 ms | none |
+| `meh` (1-2 bars, between towns) | 70 ms | 0-40 ms | 0 | 25-60 s | 80-200 ms | 10%, link lost 0.5-1.0 s |
+| `bad` (tree line, valley, far from towers) | 110 ms | 0-70 ms | 0.1% | 12-35 s | 150-400 ms | 30%, link lost 0.6-1.4 s |
+| `dead` (no service) | - | - | all | - | - | - |
+
+Why handoffs look like this: when the phone moves to a new tower, LTE normally holds data and forwards it
+to the new cell, so you see a short freeze followed by a burst, not lost packets. In weak signal the handoff
+can fail; the phone then has to find a cell again, and whatever was sent meanwhile is lost. Real loss is
+mostly these bursts, which is why the presets keep random loss near zero. Even 0.1% random loss shows
+grey smears in the video until the next keyframe, which is how the real stream would behave too.
+
+Failed handoffs are kept under 1.5 s so they trip the stage 1 failsafe (`!FS!`) but not the drop.
+`sig dead` or `h 5` is the one that tests the drop.
 
 ## What the simulated aircraft does
 

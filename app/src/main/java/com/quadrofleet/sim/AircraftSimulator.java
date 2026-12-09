@@ -26,10 +26,15 @@ public final class AircraftSimulator {
     private static final Object CONSOLE = new Object();
     private static final String HELP = """
             Commands (type, then Enter):
-              h [s]    tower handoff: blackout video + telemetry + control for s seconds (default 3)
+              sig <level>  signal quality: good, ok, meh (mediocre), bad, dead, or off (clean link)
+                           sets delay/jitter/loss and fires random tower handoffs; see SIMULATOR.md
+              tour [s]     cycle good > ok > meh > bad > meh > ok, s seconds each (default 30); tour off
+              ho [ms]      tower handoff now: link freezes, nothing lost, then a burst
+              ho fail [ms] failed handoff: link lost ~0.5-1.4 s, packets dropped
+              h [s]    link lost: blackout video + telemetry + control for s seconds (default 3)
               hv [s]   blackout video only          ht [s]   blackout telemetry only (CRSF + OpenIPC)
               d <ms>   fixed link delay each way (round trip = 2x), e.g. d 0, d 60
-              l <pct>  packet loss on outbound video + telemetry, e.g. l 0, l 10, l 25
+              l <pct>  packet loss on outbound video + telemetry, e.g. l 0, l 0.3, l 10
               j <ms>   random extra delay 0..ms on outbound video + telemetry, in order, e.g. j 0, j 40
               jr <ms>  like j, but packets may arrive out of order (worst case; the station has no jitter buffer)
               s        poll the station's /health        r   reset stall/jitter counters
@@ -43,6 +48,7 @@ public final class AircraftSimulator {
     private TelemetrySender telemetry;
     private VideoSource video;
     private final HealthProbe health;
+    private final SignalConditions signal;
     private final ScheduledExecutorService ui = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "sim-status");
         t.setDaemon(true);
@@ -57,6 +63,7 @@ public final class AircraftSimulator {
         this.cfg = cfg;
         this.model = new FlightModel(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah);
         this.health = new HealthProbe(cfg.healthUrl);
+        this.signal = new SignalConditions(impairment, this::message);
     }
 
     public static void main(String[] args) throws Exception {
@@ -154,20 +161,44 @@ public final class AircraftSimulator {
                     return String.format(Locale.ROOT, "handoff blackout %.1f s: %s", ms / 1000.0,
                             op.equals("h") ? "video + telemetry + control" : op.equals("hv") ? "video" : "telemetry");
                 }
+                case "sig", "signal" -> {
+                    String name = require(arg, "sig good|ok|meh|bad|dead|off");
+                    if (name.equals("off") || name.equals("clean")) return signal.off();
+                    SignalConditions.Level level = SignalConditions.find(name);
+                    if (level == null) return "unknown level '" + name + "': good, ok, meh, bad, dead or off";
+                    return signal.set(level);
+                }
+                case "tour" -> {
+                    if ("off".equals(arg) || "stop".equals(arg)) return signal.stopTour();
+                    return signal.tour(arg == null ? 30 : Double.parseDouble(arg));
+                }
+                case "ho" -> {
+                    boolean fail = "fail".equals(arg) || "f".equals(arg);
+                    String msArg = fail ? (parts.length > 2 ? parts[2] : null) : arg;
+                    long ms = msArg == null ? -1 : Math.max(0, Long.parseLong(msArg));
+                    return signal.handoff(fail, ms);
+                }
                 case "d" -> {
-                    impairment.setDelayMs(Integer.parseInt(require(arg, "d <ms>")));
+                    int ms = Integer.parseInt(require(arg, "d <ms>"));
+                    String note = signal.manual();
+                    impairment.setDelayMs(ms);
                     return "link delay " + impairment.delayMs() + " ms each way (round trip about "
-                            + 2 * impairment.delayMs() + " ms plus encoding and display)";
+                            + 2 * impairment.delayMs() + " ms plus encoding and display)" + note;
                 }
                 case "l" -> {
-                    impairment.setLossPercent(Integer.parseInt(require(arg, "l <percent>")));
-                    return "packet loss " + impairment.lossPercent() + "% on outbound video + telemetry";
+                    double pct = Double.parseDouble(require(arg, "l <percent>"));
+                    String note = signal.manual();
+                    impairment.setLossPercent(pct);
+                    return "packet loss " + SignalConditions.fmtLoss(impairment.lossPercent())
+                            + "% on outbound video + telemetry" + note;
                 }
                 case "j", "jr" -> {
-                    impairment.setJitterMs(Integer.parseInt(require(arg, op + " <ms>")));
+                    int ms = Integer.parseInt(require(arg, op + " <ms>"));
+                    String note = signal.manual();
+                    impairment.setJitterMs(ms);
                     impairment.setReorder(op.equals("jr"));
                     return "jitter 0.." + impairment.jitterMs() + " ms extra on outbound video + telemetry, "
-                            + (impairment.reorder() ? "packets may arrive OUT OF ORDER" : "packets stay in order");
+                            + (impairment.reorder() ? "packets may arrive OUT OF ORDER" : "packets stay in order") + note;
                 }
                 case "s" -> {
                     return health.poll();
@@ -209,15 +240,16 @@ public final class AircraftSimulator {
                         control   frames %d from %s, malformed %d, CRC errors %d, dropped by blackout %d
                         telemetry sent %d, dropped %d     video %s: sent %d, dropped %d, frames drawn %d
                         model     %s%s  roll %.1f pitch %.1f hdg %.0f  alt %.1f m  speed %.1f m/s  %.2f V %.1f A %d mAh %d%%
-                        impair    delay %d ms each way, loss %d%%, jitter 0..%d ms%s""",
+                        impair    delay %d ms each way, loss %s%%, jitter 0..%d ms%s%s""",
                 s.frames(), s.source(), s.malformed(), s.crcErrors(), impairment.dropped(LinkImpairment.Channel.CONTROL),
                 impairment.sent(LinkImpairment.Channel.TELEMETRY), impairment.dropped(LinkImpairment.Channel.TELEMETRY),
                 video == null ? "off" : video.status(), impairment.sent(LinkImpairment.Channel.VIDEO),
                 impairment.dropped(LinkImpairment.Channel.VIDEO), video == null ? 0 : video.framesRendered(),
                 m.mode(), m.armBlockReason().isEmpty() ? "" : " (blocked: " + m.armBlockReason() + ")",
                 m.rollDeg(), m.pitchDeg(), m.headingDeg(), m.altM(), m.speedMs(), m.volts(), m.amps(), m.usedMah(),
-                m.remainingPct(), impairment.delayMs(), impairment.lossPercent(), impairment.jitterMs(),
-                impairment.reorder() ? " (reordering)" : " (in order)");
+                m.remainingPct(), impairment.delayMs(), SignalConditions.fmtLoss(impairment.lossPercent()),
+                impairment.jitterMs(), impairment.reorder() ? " (reordering)" : " (in order)",
+                signal.status() == null ? "" : ", " + signal.status());
     }
 
     private void printStatus() {
@@ -263,6 +295,10 @@ public final class AircraftSimulator {
             if (t > 0) b.append(String.format(Locale.ROOT, " t%.1f", t / 1000.0));
             if (c > 0) b.append(String.format(Locale.ROOT, " c%.1f", c / 1000.0));
         }
+        long f = impairment.freezeRemainingMs();
+        if (f > 0) b.append(" | HANDOFF ").append(f).append("ms");
+        String sig = signal.status();
+        if (sig != null) b.append(" | ").append(sig);
         int[] ch = rawUnits ? s.raw() : s.micros();
         if (ch != null) {
             b.append(String.format(Locale.ROOT, " | R%4d P%4d Y%4d T%4d | A1 %4d A2 %4d A3 %4d A4 %4d",
@@ -271,8 +307,8 @@ public final class AircraftSimulator {
         b.append(" | ").append(m.mode());
         if (!m.armed() && !m.armBlockReason().isEmpty()) b.append('(').append(m.armBlockReason()).append(')');
         b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
-        b.append(String.format(Locale.ROOT, " | D%d L%d%% J%d%s | ? help", impairment.delayMs(),
-                impairment.lossPercent(), impairment.jitterMs(), impairment.reorder() ? "r" : ""));
+        b.append(String.format(Locale.ROOT, " | D%d L%s%% J%d%s | ? help", impairment.delayMs(),
+                SignalConditions.fmtLoss(impairment.lossPercent()), impairment.jitterMs(), impairment.reorder() ? "r" : ""));
         return b.toString();
     }
 
@@ -327,6 +363,7 @@ public final class AircraftSimulator {
         if (closed) return;
         closed = true;
         ui.shutdownNow();
+        signal.close();
         if (telemetry != null) telemetry.close();
         if (video != null) video.close();
         if (control != null) control.close();

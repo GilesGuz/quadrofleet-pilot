@@ -26,8 +26,17 @@ final class DelayLine implements AutoCloseable {
     }
 
     /** Runs {@code action} after {@code delayNs}, but never before anything submitted earlier. */
-    synchronized void submit(long delayNs, Runnable action) {
+    void submit(long delayNs, Runnable action) {
+        submit(delayNs, action, System.nanoTime());
+    }
+
+    /**
+     * Like {@link #submit(long, Runnable)}, and also not before {@code notBeforeNs} (a System.nanoTime
+     * value). A tower handoff uses this to hold everything back, then release it as a burst.
+     */
+    synchronized void submit(long delayNs, Runnable action, long notBeforeNs) {
         long release = Math.max(System.nanoTime() + Math.max(0, delayNs), lastReleaseNs);
+        if (notBeforeNs - release > 0) release = notBeforeNs;
         lastReleaseNs = release;
         queue.add(new Item(release, action));
     }

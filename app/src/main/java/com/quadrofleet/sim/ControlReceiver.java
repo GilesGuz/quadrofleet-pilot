@@ -83,7 +83,7 @@ final class ControlReceiver implements AutoCloseable {
             }
             byte[] data = Arrays.copyOf(packet.getData(), packet.getLength());
             String source = packet.getAddress().getHostAddress() + ":" + packet.getPort();
-            decoder.submit(impairment.delayMs() * 1_000_000L, () -> decode(data, source));
+            decoder.submit(impairment.delayMs() * 1_000_000L, () -> decode(data, source), impairment.freezeUntilNs());
         }
     }
 

@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Simulated cellular impairments: timed blackouts (tower handoff), random loss, a fixed one-way delay
+ * Simulated cellular impairments: timed blackouts (link lost, packets dropped), freezes (a clean tower
+ * handoff: packets are held, then delivered together), random loss, a fixed one-way delay
  * and random extra delay (jitter). Jitter keeps packets in order, as a cellular bearer does; the
  * optional reorder mode lets packets overtake each other as a worst case. Loss and jitter apply to
  * outbound video and telemetry; the fixed
@@ -35,7 +36,8 @@ final class LinkImpairment implements AutoCloseable {
         return t;
     });
 
-    private volatile int lossPercent = 0;
+    private volatile double lossPercent = 0;
+    private volatile long freezeUntilNs = System.nanoTime();
     private volatile int jitterMs = 0;
     private volatile boolean reorder = false;
     private volatile int delayMs = 0;
@@ -57,6 +59,29 @@ final class LinkImpairment implements AutoCloseable {
         }
     }
 
+    /** Ends every blackout now (leaving a dead zone). */
+    void clearBlackouts() {
+        blackoutUntilMs.values().forEach(a -> a.set(0));
+    }
+
+    /**
+     * Clean tower handoff: nothing is lost, but every packet in both directions is held until the freeze
+     * ends and then delivered in a burst, in order (LTE forwards buffered data to the new cell).
+     */
+    void freeze(long durationMs) {
+        long until = System.nanoTime() + durationMs * 1_000_000L;
+        if (until - freezeUntilNs > 0) freezeUntilNs = until;
+    }
+
+    /** System.nanoTime() before which nothing is delivered. */
+    long freezeUntilNs() {
+        return freezeUntilNs;
+    }
+
+    long freezeRemainingMs() {
+        return Math.max(0, (freezeUntilNs - System.nanoTime()) / 1_000_000L);
+    }
+
     boolean isBlackedOut(Channel c) {
         return System.currentTimeMillis() < blackoutUntilMs.get(c).get();
     }
@@ -65,7 +90,7 @@ final class LinkImpairment implements AutoCloseable {
         return Math.max(0, blackoutUntilMs.get(c).get() - System.currentTimeMillis());
     }
 
-    void setLossPercent(int pct) {
+    void setLossPercent(double pct) {
         lossPercent = Math.max(0, Math.min(100, pct));
     }
 
@@ -90,7 +115,7 @@ final class LinkImpairment implements AutoCloseable {
         return delayMs;
     }
 
-    int lossPercent() {
+    double lossPercent() {
         return lossPercent;
     }
 
@@ -122,14 +147,16 @@ final class LinkImpairment implements AutoCloseable {
             return;
         }
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
-        int loss = lossPercent;
-        if (loss > 0 && rnd.nextInt(100) < loss) {
+        double loss = lossPercent;
+        if (loss > 0 && rnd.nextDouble() * 100 < loss) {
             dropped.get(c).incrementAndGet();
             return;
         }
         int jitter = jitterMs;
         int delay = delayMs;
-        if (jitter <= 0 && delay <= 0) {
+        long freezeUntil = freezeUntilNs;
+        long now = System.nanoTime();
+        if (jitter <= 0 && delay <= 0 && freezeUntil - now <= 0) {
             transmit(c, socket, data, length, dest);
             return;
         }
@@ -138,9 +165,9 @@ final class LinkImpairment implements AutoCloseable {
         Runnable sendIt = () -> transmit(c, socket, copy, copy.length, dest);
         DelayLine line = lines.get(c);
         if (reorder || line == null) {
-            shuffler.schedule(sendIt, delayNs, TimeUnit.NANOSECONDS);
+            shuffler.schedule(sendIt, Math.max(delayNs, freezeUntil - now), TimeUnit.NANOSECONDS);
         } else {
-            line.submit(delayNs, sendIt);
+            line.submit(delayNs, sendIt, freezeUntil);
         }
     }
 
