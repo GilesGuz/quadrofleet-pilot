@@ -137,6 +137,11 @@ final class SignalConditions implements AutoCloseable {
         return "handoff: link frozen " + ms + " ms, nothing lost, then a burst";
     }
 
+    /** Current level name ("good" ... "dead"), or null for a clean link. */
+    synchronized String levelName() {
+        return level == null ? null : level.name();
+    }
+
     synchronized String status() {
         if (level == null) return null;
         StringBuilder b = new StringBuilder("SIG ").append(level.name());

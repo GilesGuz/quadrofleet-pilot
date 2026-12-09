@@ -1,0 +1,232 @@
+package com.quadrofleet.sim;
+
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/**
+ * The drone-side bridge between the cell modem and the flight controller's UART: what the camera's
+ * {@code masinaclient} does on the real drone. It sits between the (impaired) link and the aircraft.
+ *
+ * <p>MASINA reproduces masinaclient from the SSC30KQ firmware (QuadroFleet Masina, built 2025-04-24),
+ * checked against the real binary run under qemu:
+ * <ul>
+ *   <li>The newest 26-byte frame from the station is written to the FC UART whenever 21 ms have passed
+ *       since the last write, on a loop of roughly 6 ms, so about every 24 ms. Nothing else is checked.</li>
+ *   <li>Before the first frame it writes 26 zero bytes (not valid CRSF).</li>
+ *   <li>250 ms after the last station frame (STABILIZE_TIMEOUT) it writes a built-in frame: sticks centred,
+ *       throttle 1500, AUX1 and AUX2 high, AUX3 and AUX4 low. At 5 s (FAILSAFE_TIMEOUT) a second built-in
+ *       frame, the same but AUX4 high. It never stops writing, so the FC never sees signal loss.</li>
+ *   <li>At 300 s (LOCAL_TIMEOUT) it runs {@code gpio clear <ELRS_SWITCH_PIN>} through a shell on every loop
+ *       pass (about 100 times a second under qemu) and keeps writing frames. Nothing sets the pin back.
+ *       What the pin does depends on the board wiring, so the simulator only counts the calls.</li>
+ *   <li>The timeouts use the wall clock (std::chrono::system_clock), so a clock step (NTP) moves them.</li>
+ * </ul>
+ * STOP forwards frames as they arrive and sends nothing when they stop. HOLD forwards frames and keeps
+ * repeating the last one when they stop.
+ */
+final class DroneBridge implements AutoCloseable {
+
+    enum Mode { MASINA, STOP, HOLD }
+
+    /** The two frames built into masinaclient, as written to the UART (CRSF, address 0xC8). */
+    static final byte[] STABILIZE_FRAME = hex("c81816e0031ff8c0277081cb4216e0031ff8c0073ef0810f7cad");
+    static final byte[] FAILSAFE_FRAME = hex("c81816e0031ff8c0277081cb42e0e0031ff8c0073ef0810f7c49");
+    static final int[] STABILIZE_US = decode(STABILIZE_FRAME);
+    static final int[] FAILSAFE_US = decode(FAILSAFE_FRAME);
+
+    // /root/config.txt on the firmware image
+    private static final long STABILIZE_MS = 250;
+    private static final long FAILSAFE_MS = 5000;
+    private static final long LOCAL_MS = 300_000;
+    private static final long UART_INTERVAL_NS = 21_000_000;    // write when more than this has passed
+    private static final long LOOP_MS = 6;                       // usleep(1000) + usleep(5000)
+    private static final long HOLD_AFTER_NS = 60_000_000;
+
+    enum State { WAITING, PILOT, STABILIZE, FAILSAFE, ELRS }
+
+    private final Consumer<int[]> fc;          // the aircraft's receiver input
+    private final Consumer<String> say;
+    private final ScheduledExecutorService loop = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "sim-bridge");
+        t.setDaemon(true);
+        return t;
+    });
+
+    // guarded by this
+    private Mode mode = Mode.MASINA;
+    private int[] latest;                      // newest station frame not yet taken by the loop
+    private int[] current;                     // what masinaclient writes; null = zeros
+    private long lastRxWallMs;
+    private long clockOffsetMs;                // simulated NTP step
+    private long lastWriteNs;
+    private long lastStationNs;
+    private State state = State.WAITING;
+    private boolean elrsSwitched;
+    private long gpioCalls;
+
+    DroneBridge(Consumer<int[]> fc, Consumer<String> say) {
+        this.fc = fc;
+        this.say = say;
+        lastRxWallMs = wallMs();
+        loop.scheduleAtFixedRate(this::tick, LOOP_MS, LOOP_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** A frame from the station, after the link (delay, loss, blackouts). */
+    void fromStation(int[] us) {
+        Mode m;
+        synchronized (this) {
+            latest = us.clone();
+            lastStationNs = System.nanoTime();
+            m = mode;
+        }
+        if (m == Mode.STOP || m == Mode.HOLD) fc.accept(us);   // pass straight through
+    }
+
+    private void tick() {
+        String msg = null;
+        int[] write = null;
+        try {
+            synchronized (this) {
+                long now = System.nanoTime();
+                switch (mode) {
+                    case HOLD -> {
+                        if (latest != null && now - lastStationNs > HOLD_AFTER_NS && now - lastWriteNs >= 20_000_000L) {
+                            write = latest;
+                            lastWriteNs = now;
+                        }
+                    }
+                    case STOP -> {
+                        // nothing: frames went straight through
+                    }
+                    case MASINA -> {
+                        State before = state;
+                        if (latest != null) {
+                            current = latest;
+                            latest = null;
+                            lastRxWallMs = wallMs();
+                            state = State.PILOT;
+                        } else {
+                            long elapsed = wallMs() - lastRxWallMs;
+                            if (elapsed >= LOCAL_MS) {
+                                gpioCalls++;                 // system("gpio clear N") every pass
+                                elrsSwitched = true;
+                            } else if (elapsed >= FAILSAFE_MS) {
+                                current = FAILSAFE_US;
+                                state = State.FAILSAFE;
+                            } else if (elapsed >= STABILIZE_MS) {
+                                current = STABILIZE_US;
+                                state = State.STABILIZE;
+                            }
+                        }
+                        if (elrsSwitched && state != State.ELRS) state = State.ELRS;
+                        if (now - lastWriteNs > UART_INTERVAL_NS) {
+                            lastWriteNs = now;
+                            if (current != null) write = current;
+                        }
+                        if (state != before) msg = describe(state);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            msg = "[bridge] " + t;
+        }
+        if (write != null) fc.accept(write);
+        if (msg != null) say.accept(msg);
+    }
+
+    private static String describe(State s) {
+        return switch (s) {
+            case PILOT -> "bridge: station frames reaching the FC again";
+            case STABILIZE -> "bridge: no control for 250 ms -> built-in frame: sticks centred, THROTTLE 1500, AUX1+AUX2 high";
+            case FAILSAFE -> "bridge: no control for 5 s -> built-in failsafe frame: same plus AUX4 high";
+            case ELRS -> "bridge: no control for 5 min -> running 'gpio clear' (ELRS switch pin) through a shell on every pass";
+            case WAITING -> "bridge: waiting";
+        };
+    }
+
+    private long wallMs() {
+        return System.currentTimeMillis() + clockOffsetMs;
+    }
+
+    synchronized void setMode(Mode m) {
+        mode = m;
+        latest = null;
+    }
+
+    synchronized Mode mode() {
+        return mode;
+    }
+
+    /** Steps the bridge's wall clock, as an NTP correction would. */
+    synchronized String stepClock(long seconds) {
+        clockOffsetMs += seconds * 1000;
+        return String.format(Locale.ROOT, "drone clock stepped %+d s (masinaclient times its failsafe with the wall clock)",
+                seconds);
+    }
+
+    /** Starts over, as a reboot of the camera would. */
+    synchronized String reset() {
+        elrsSwitched = false;
+        gpioCalls = 0;
+        current = null;
+        latest = null;
+        lastRxWallMs = wallMs();
+        state = State.WAITING;
+        return "bridge reset (camera reboot): writing zeros until the station sends";
+    }
+
+    /** Short text for the status line, or null when nothing notable is happening. */
+    synchronized String status() {
+        return switch (mode) {
+            case STOP -> "bridge STOP";
+            case HOLD -> "bridge HOLD";
+            case MASINA -> switch (state) {
+                case PILOT -> null;
+                case WAITING -> "bridge zeros";
+                case STABILIZE -> "bridge STAB-FRAME";
+                case FAILSAFE -> "bridge FS-FRAME";
+                case ELRS -> String.format(Locale.ROOT, "bridge ELRS (gpio x%d)", gpioCalls);
+            };
+        };
+    }
+
+    synchronized String details() {
+        return String.format(Locale.ROOT, "bridge    %s, state %s, gpio clear calls %d, clock offset %+d s",
+                mode.name().toLowerCase(Locale.ROOT), state.name().toLowerCase(Locale.ROOT), gpioCalls,
+                clockOffsetMs / 1000);
+    }
+
+    static int[] decode(byte[] frame) {
+        int[] us = new int[16];
+        for (int i = 0; i < 16; i++) {
+            int bit = i * 11;
+            int v = 0;
+            for (int b = 0; b < 11; b++) {
+                int pos = bit + b;
+                if ((frame[3 + pos / 8] >> (pos % 8) & 1) != 0) v |= 1 << b;
+            }
+            us[i] = (int) Math.round((v - 992) * 5 / 8.0 + 1500);
+        }
+        return us;
+    }
+
+    private static byte[] hex(String s) {
+        byte[] b = new byte[s.length() / 2];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
+        return b;
+    }
+
+    @Override
+    public void close() {
+        loop.shutdownNow();
+    }
+
+    static String describeFrames() {
+        return "stabilize " + Arrays.toString(Arrays.copyOf(STABILIZE_US, 8)) + ", failsafe "
+                + Arrays.toString(Arrays.copyOf(FAILSAFE_US, 8));
+    }
+}

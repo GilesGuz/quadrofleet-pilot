@@ -20,6 +20,7 @@ import java.util.Locale;
 final class MspClient implements AutoCloseable {
 
     private static final int MSP_FC_VERSION = 3;
+    private static final int MSP_MODE_RANGES = 34;
     private static final int MSP_BOXIDS = 119;
     private static final int MSP_STATUS_EX = 150;
 
@@ -36,7 +37,20 @@ final class MspClient implements AutoCloseable {
 
     /** What Betaflight last reported. */
     record Status(boolean connected, String version, boolean armed, List<Integer> activeBoxes,
-                  int armingDisableFlags, long ageMs) {
+                  int armingDisableFlags, long ageMs, List<int[]> modeRanges) {
+
+        /** Whether a mode's switch range covers the channels (IS_RC_MODE_ACTIVE), from MSP_MODE_RANGES. */
+        boolean switchOn(int permanentId, int[] channelsUs) {
+            if (channelsUs == null) return false;
+            for (int[] r : modeRanges) {           // permanent id, aux index, start step, end step
+                if (r[0] != permanentId || r[2] >= r[3]) continue;
+                int ch = 4 + r[1];
+                if (ch >= channelsUs.length) continue;
+                int us = channelsUs[ch];
+                if (us >= 900 + 25 * r[2] && us < 900 + 25 * r[3]) return true;
+            }
+            return false;
+        }
 
         boolean box(int permanentId) {
             return activeBoxes.contains(permanentId);
@@ -57,7 +71,7 @@ final class MspClient implements AutoCloseable {
     private final int port;
     private final Thread thread;
     private volatile boolean running = true;
-    private volatile Status status = new Status(false, "", false, List.of(), 0, -1);
+    private volatile Status status = new Status(false, "", false, List.of(), 0, -1, List.of());
     private volatile long statusNs;
     private volatile String lastError = "";
 
@@ -76,7 +90,7 @@ final class MspClient implements AutoCloseable {
         Status s = status;
         long age = statusNs == 0 ? -1 : (System.nanoTime() - statusNs) / 1_000_000L;
         boolean fresh = s.connected() && age >= 0 && age < 1500;
-        return new Status(fresh, s.version(), s.armed(), s.activeBoxes(), s.armingDisableFlags(), age);
+        return new Status(fresh, s.version(), s.armed(), s.activeBoxes(), s.armingDisableFlags(), age, s.modeRanges());
     }
 
     String lastError() {
@@ -101,8 +115,10 @@ final class MspClient implements AutoCloseable {
                 int[] boxIds = new int[ids.length];
                 for (int i = 0; i < ids.length; i++) boxIds[i] = ids[i] & 0xFF;
                 lastError = "";
-                while (running) {
-                    status = parseStatus(request(in, out, MSP_STATUS_EX), boxIds, version);
+                List<int[]> ranges = List.of();
+                for (int n = 0; running; n++) {
+                    if (n % 30 == 0) ranges = parseRanges(request(in, out, MSP_MODE_RANGES));   // every 3 s
+                    status = parseStatus(request(in, out, MSP_STATUS_EX), boxIds, version, ranges);
                     statusNs = System.nanoTime();
                     Thread.sleep(100);
                 }
@@ -110,7 +126,7 @@ final class MspClient implements AutoCloseable {
                 return;
             } catch (Exception e) {
                 lastError = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
-                status = new Status(false, status.version(), false, List.of(), 0, -1);
+                status = new Status(false, status.version(), false, List.of(), 0, -1, List.of());
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException ie) {
@@ -120,7 +136,15 @@ final class MspClient implements AutoCloseable {
         }
     }
 
-    private static Status parseStatus(byte[] p, int[] boxIds, String version) {
+    private static List<int[]> parseRanges(byte[] p) {
+        List<int[]> r = new ArrayList<>();
+        for (int i = 0; i + 3 < p.length; i += 4) {
+            r.add(new int[]{p[i] & 0xFF, p[i + 1] & 0xFF, p[i + 2] & 0xFF, p[i + 3] & 0xFF});
+        }
+        return List.copyOf(r);
+    }
+
+    private static Status parseStatus(byte[] p, int[] boxIds, String version, List<int[]> ranges) {
         ByteBuffer b = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
         b.position(6);                                   // cycle time, i2c errors, sensors
         long flags = b.getInt() & 0xFFFFFFFFL;
@@ -136,7 +160,7 @@ final class MspClient implements AutoCloseable {
                     : (i - 32) / 8 < more.length && (more[(i - 32) / 8] & (1 << ((i - 32) % 8))) != 0;
             if (on) active.add(boxIds[i]);
         }
-        return new Status(true, version, active.contains(BOX_ARM), List.copyOf(active), armingFlags, 0);
+        return new Status(true, version, active.contains(BOX_ARM), List.copyOf(active), armingFlags, 0, ranges);
     }
 
     private static byte[] request(InputStream in, OutputStream out, int cmd) throws IOException {

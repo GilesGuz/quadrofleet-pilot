@@ -25,7 +25,7 @@ final class ControlReceiver implements AutoCloseable {
     private static final int INTERVAL_WINDOW = 100;
 
     private final DatagramSocket socket;
-    private final Aircraft model;
+    private final java.util.function.Consumer<int[]> sink;   // the drone bridge
     private final LinkImpairment impairment;
     private final FrameProcessor processor = new FrameProcessor();
     private final Thread thread;
@@ -49,11 +49,11 @@ final class ControlReceiver implements AutoCloseable {
     private final AtomicLong malformed = new AtomicLong();
     private final AtomicLong bytes = new AtomicLong();
 
-    ControlReceiver(int port, Aircraft model, LinkImpairment impairment) throws SocketException {
+    ControlReceiver(int port, java.util.function.Consumer<int[]> sink, LinkImpairment impairment) throws SocketException {
         this.socket = new DatagramSocket(null);
         this.socket.bind(new InetSocketAddress("0.0.0.0", port));
         this.socket.setSoTimeout(100);
-        this.model = model;
+        this.sink = sink;
         this.impairment = impairment;
         this.thread = new Thread(this::loop, "sim-control-rx");
         this.thread.setDaemon(true);
@@ -113,7 +113,7 @@ final class ControlReceiver implements AutoCloseable {
         }
         long now = System.nanoTime();
         frames.incrementAndGet();
-        model.onChannels(micros, now);
+        sink.accept(micros);
         synchronized (this) {
             if (lastArrivalNs != 0) {
                 double gapMs = (now - lastArrivalNs) / 1e6;

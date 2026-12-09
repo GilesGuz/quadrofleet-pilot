@@ -15,7 +15,8 @@ Betaflight Configurator (browser) <--websocket--> SITL
 What you can do with it:
 - See exactly why it won't arm: the status line shows `ARM BLOCKED: (...)` with Betaflight's own reasons.
 - Load your real quad's settings (modes, failsafe, GPS Rescue, rates) and watch what they do.
-- Cut the link (`h 5`, `sig dead`) and watch Betaflight's failsafe or GPS Rescue fly it home.
+- Cut the link (`h 5`, `sig dead`) and see what the real drone bridge makes Betaflight do, or switch to
+  `bridge stop` to see Betaflight's own failsafe or GPS Rescue.
 - Change settings live in the Betaflight Configurator, as with a real quad on USB.
 
 ## One-time setup (about 15 minutes)
@@ -101,10 +102,11 @@ CLI and so on. Saving reboots Betaflight; `run-betaflight.bat` restarts it by it
 
 ## Simulator commands for Betaflight
 
-- `bridge stop` (default) / `bridge hold`: what the drone-side bridge does when control stops arriving.
-  With `stop` it sends nothing, so Betaflight sees RX loss and runs its failsafe. With `hold` it keeps
-  repeating the last frame, so **Betaflight never sees the loss** and flies on with your last stick input.
-  Which one QuadroFleet's real air side does decides whether failsafe and GPS Rescue can ever trigger.
+- `bridge masina` (default) / `bridge stop` / `bridge hold`: what the drone-side bridge does when control
+  stops arriving. `masina` is what the real camera firmware does (see DRONE-FIRMWARE.md). After 250 ms it
+  sends centred sticks with throttle 1500, after 5 s it also turns AUX4 on, and it never stops, so
+  **Betaflight never sees the loss**. With `stop` it sends nothing, so Betaflight sees RX loss and runs its
+  own failsafe. With `hold` it repeats the last frame and Betaflight flies on with your last stick input.
 - `reset`: put the quad back on the pad (after a crash, for example). Disarm first.
 - `i`: details, including Betaflight's version, motor outputs and arming flags.
 - All the link commands (`sig`, `tour`, `h`, `ho`, `d`, `j`, `l`) work as before.
@@ -118,6 +120,8 @@ Betaflight 2026.12.1 SITL, the simulator, and a scripted station, on Linux:
 - Link loss with `failsafe_procedure = GPS-RESCUE`, 50 m out at 20 m altitude: it climbed to about 31 m,
   turned and flew home, descended, landed and disarmed by itself.
 - `bridge hold`: link lost while pushing forward. Betaflight stayed in `ANGL` and kept flying away.
+- `bridge masina` (the real camera's behaviour): link lost in a hover. Betaflight stayed in `ANGL` and
+  climbed at about 8 m/s on the built-in throttle 1500. With GPS Rescue on AUX4 it returned home after 5 s.
 
 The aircraft is a generic quad (350 g, about 30% hover throttle, thrust-to-weight 8), not your micro, and
 Betaflight's default tune flies it. GPS is perfect (12 satellites), there is no wind, and GPS altitude is

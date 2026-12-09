@@ -7,40 +7,23 @@ import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /**
- * Betaflight SITL in the loop. Received channels go to Betaflight's UDP RC input (9004), playing the part
- * of the drone-side bridge that feeds the flight controller. Betaflight runs its own arming checks, modes,
- * failsafe and GPS Rescue, and flies {@link QuadPhysics}. Its state comes back over MSP.
- *
- * <p>Bridge behaviour when control stops arriving: "stop" sends nothing, so Betaflight sees signal loss
- * and runs its failsafe; "hold" keeps repeating the last frame, so Betaflight never sees the loss.
+ * Betaflight SITL in the loop. What the drone bridge ({@link DroneBridge}) writes to the FC UART goes to
+ * Betaflight's UDP RC input (9004). Betaflight runs its own arming checks, modes, failsafe and GPS Rescue,
+ * and flies {@link QuadPhysics}. Its state comes back over MSP.
  */
 final class BetaflightAircraft implements Aircraft {
 
     static final int RC_PORT = 9004;
-    private static final long HOLD_AFTER_MS = 60;
-
-    enum Bridge { STOP, HOLD }
 
     private final QuadPhysics physics;
     private final MspClient msp;
     private final DatagramSocket rcSocket;
     private final InetSocketAddress rcDest;
     private final long startNs = System.nanoTime();
-    private final ScheduledExecutorService bridgeTimer = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "sim-bridge");
-        t.setDaemon(true);
-        return t;
-    });
-
-    private volatile Bridge bridge = Bridge.STOP;
     private volatile int[] lastChannels;
     private volatile long lastChannelsNs;
-    private volatile long lastRcSentNs;
     private volatile long rcSent;
 
     BetaflightAircraft(SimConfig cfg) throws SocketException {
@@ -53,7 +36,6 @@ final class BetaflightAircraft implements Aircraft {
     void start() {
         physics.start();
         msp.start();
-        bridgeTimer.scheduleAtFixedRate(this::bridgeTick, 20, 20, TimeUnit.MILLISECONDS);
     }
 
     @Override
@@ -61,15 +43,6 @@ final class BetaflightAircraft implements Aircraft {
         lastChannels = us.clone();
         lastChannelsNs = nowNs;
         sendRc(us);
-    }
-
-    private void bridgeTick() {
-        int[] ch = lastChannels;
-        if (bridge != Bridge.HOLD || ch == null) return;
-        long now = System.nanoTime();
-        if (now - lastChannelsNs > HOLD_AFTER_MS * 1_000_000L && now - lastRcSentNs > 15_000_000L) {
-            sendRc(ch);                                  // bridge keeps feeding the last frame it had
-        }
     }
 
     private void sendRc(int[] us) {
@@ -81,19 +54,10 @@ final class BetaflightAircraft implements Aircraft {
         }
         try {
             rcSocket.send(new DatagramPacket(b.array(), b.capacity(), rcDest));
-            lastRcSentNs = System.nanoTime();
             rcSent++;
         } catch (Exception e) {
             // SITL not running yet: nothing to do
         }
-    }
-
-    void setBridge(Bridge b) {
-        bridge = b;
-    }
-
-    Bridge bridge() {
-        return bridge;
     }
 
     void reset() {
@@ -120,15 +84,15 @@ final class BetaflightAircraft implements Aircraft {
         } else if (!s.armed()) {
             block = String.join(" ", s.armingFlagNames());
         }
-        return physics.snapshot(s.armed(), modeString(s), block, controlGapMs(nowNs));
+        return physics.snapshot(s.armed(), modeString(s, lastChannels), block, controlGapMs(nowNs));
     }
 
     /** The flight mode text Betaflight's CRSF telemetry would send (telemetry/crsf.c). */
-    static String modeString(MspClient.Status s) {
+    static String modeString(MspClient.Status s, int[] channels) {
         if (!s.connected()) return "NOFC";
         String mode = "ACRO";
-        if (s.box(MspClient.BOX_FAILSAFE)) mode = "!FS!";
-        else if (s.box(MspClient.BOX_GPSRESCUE)) mode = "RTH";
+        if (s.box(MspClient.BOX_FAILSAFE) || s.switchOn(MspClient.BOX_FAILSAFE, channels)) mode = "!FS!";
+        else if (s.box(MspClient.BOX_GPSRESCUE) || s.switchOn(MspClient.BOX_GPSRESCUE, channels)) mode = "RTH";
         else if (s.box(MspClient.BOX_PASSTHRU)) mode = "PASS";
         else if (s.box(MspClient.BOX_POSHOLD)) mode = "POSH";
         else if (s.box(MspClient.BOX_ALTHOLD)) mode = "ALTH";
@@ -147,11 +111,11 @@ final class BetaflightAircraft implements Aircraft {
         float[] m = physics.motorCommands();
         List<String> flags = s.armingFlagNames();
         return String.format(java.util.Locale.ROOT,
-                "betaflight %s, MSP %s %s, motor packets %d (%s), rc sent %d, bridge %s%n"
+                "betaflight %s, MSP %s %s, motor packets %d (%s), rc sent %d%n"
                         + "          motors %.2f %.2f %.2f %.2f, arming blocked by: %s%s",
                 s.connected() ? "v" + s.version() : "not connected", msp.endpoint(),
                 s.connected() ? "ok" : msp.lastError(), physics.motorPackets(),
-                physics.betaflightAlive() ? "live" : "none in the last second", rcSent, bridge.name().toLowerCase(),
+                physics.betaflightAlive() ? "live" : "none in the last second", rcSent,
                 m[0], m[1], m[2], m[3], flags.isEmpty() ? "nothing" : String.join(" ", flags),
                 physics.recentEvent().isEmpty() ? "" : "\n          " + physics.recentEvent());
     }
@@ -162,7 +126,6 @@ final class BetaflightAircraft implements Aircraft {
 
     @Override
     public void close() {
-        bridgeTimer.shutdownNow();
         msp.close();
         physics.close();
         rcSocket.close();

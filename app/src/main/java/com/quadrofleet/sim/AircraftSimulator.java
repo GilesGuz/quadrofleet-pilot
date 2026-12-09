@@ -37,8 +37,9 @@ public final class AircraftSimulator {
               l <pct>  packet loss on outbound video + telemetry, e.g. l 0, l 0.3, l 10
               j <ms>   random extra delay 0..ms on outbound video + telemetry, in order, e.g. j 0, j 40
               jr <ms>  like j, but packets may arrive out of order (worst case; the station has no jitter buffer)
-              bridge stop|hold   Betaflight only: on link loss, the drone bridge stops sending (FC failsafes)
-                                 or keeps repeating the last frame (FC never notices)
+              bridge masina|stop|hold   what the drone's bridge does when control stops: masina = the real
+                       camera firmware (built-in frames, never stops), stop = FC sees the loss, hold = repeat last
+              bridge reset  camera reboot                  clock +/-<s>  step the drone's clock (as NTP does)
               reset    Betaflight only: put the quad back on the pad
               s        poll the station's /health        r   reset stall/jitter counters
               u        toggle microseconds / raw CRSF    i   details (video, counters)
@@ -48,6 +49,7 @@ public final class AircraftSimulator {
     private final LinkImpairment impairment = new LinkImpairment();
     private Aircraft model;
     private BetaflightAircraft betaflight;
+    private DroneBridge bridge;
     private ControlReceiver control;
     private TelemetrySender telemetry;
     private VideoSource video;
@@ -105,13 +107,16 @@ public final class AircraftSimulator {
             System.out.printf(Locale.ROOT, "Betaflight SITL at %s: sensors -> udp %d, RC -> udp %d, motors <- udp %d, "
                             + "status <- MSP tcp %d%n", cfg.bfHost, QuadPhysics.STATE_PORT, BetaflightAircraft.RC_PORT,
                     QuadPhysics.MOTOR_PORT, cfg.bfMspPort);
-            System.out.println("Bridge mode: stop (link loss reaches Betaflight). Type \"bridge hold\" to repeat the last frame instead.");
         } else {
             model = new FlightModel(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah);
         }
+        Aircraft aircraft = model;
+        bridge = new DroneBridge(us -> aircraft.onChannels(us, System.nanoTime()), this::message);
+        System.out.println("Drone bridge: masina (as the camera firmware's masinaclient: 250 ms -> centred sticks, "
+                + "throttle 1500; 5 s -> AUX4 high; never stops). \"bridge stop\" or \"bridge hold\" to compare.");
 
         try {
-            control = new ControlReceiver(cfg.controlPort, model, impairment);
+            control = new ControlReceiver(cfg.controlPort, bridge::fromStation, impairment);
         } catch (BindException e) {
             System.out.println("Cannot listen on UDP " + cfg.controlPort + ": already in use.");
             if (cfg.controlPort == 2223) {
@@ -135,7 +140,7 @@ public final class AircraftSimulator {
         }
 
         telemetry = new TelemetrySender(cfg, model, impairment, control::bytesReceived,
-                () -> video == null ? 0 : video.bytesForwarded());
+                () -> video == null ? 0 : video.bytesForwarded(), signal::levelName);
         telemetry.start();
 
         System.out.printf(Locale.ROOT, "Listening for control on 0.0.0.0:%d; telemetry -> %s:%d, OpenIPC -> %s:%d, "
@@ -223,18 +228,28 @@ public final class AircraftSimulator {
                             + (impairment.reorder() ? "packets may arrive OUT OF ORDER" : "packets stay in order") + note;
                 }
                 case "bridge" -> {
-                    if (betaflight == null) return "bridge only applies with --betaflight";
-                    if (arg == null) return "bridge " + betaflight.bridge().name().toLowerCase(Locale.ROOT)
-                            + " (bridge stop | bridge hold)";
-                    BetaflightAircraft.Bridge b = switch (arg) {
-                        case "stop" -> BetaflightAircraft.Bridge.STOP;
-                        case "hold" -> BetaflightAircraft.Bridge.HOLD;
-                        default -> throw new IllegalArgumentException("usage: bridge stop | bridge hold");
+                    if (arg == null) return bridge.details().trim();
+                    return switch (arg) {
+                        case "masina" -> {
+                            bridge.setMode(DroneBridge.Mode.MASINA);
+                            yield "bridge masina: like the real camera. Link loss: 250 ms -> centred sticks, throttle 1500, "
+                                    + "AUX1/AUX2 high; 5 s -> AUX4 high; the FC never sees signal loss";
+                        }
+                        case "stop" -> {
+                            bridge.setMode(DroneBridge.Mode.STOP);
+                            yield "bridge stop: frames pass straight through; when they stop the FC sees RX loss and runs its failsafe";
+                        }
+                        case "hold" -> {
+                            bridge.setMode(DroneBridge.Mode.HOLD);
+                            yield "bridge hold: when control stops, the last frame keeps going to the FC; it never failsafes";
+                        }
+                        case "reset" -> bridge.reset();
+                        default -> throw new IllegalArgumentException("usage: bridge masina | stop | hold | reset");
                     };
-                    betaflight.setBridge(b);
-                    return b == BetaflightAircraft.Bridge.STOP
-                            ? "bridge stop: when control stops arriving, Betaflight sees RX loss and runs its failsafe"
-                            : "bridge hold: when control stops arriving, the last frame keeps going to Betaflight; it never failsafes";
+                }
+                case "clock" -> {
+                    String v = require(arg, "clock +<seconds> | clock -<seconds>");
+                    return bridge.stepClock(Long.parseLong(v.startsWith("+") ? v.substring(1) : v));
                 }
                 case "reset" -> {
                     if (betaflight == null) return "reset only applies with --betaflight";
@@ -291,7 +306,7 @@ public final class AircraftSimulator {
                 m.remainingPct(), impairment.delayMs(), SignalConditions.fmtLoss(impairment.lossPercent()),
                 impairment.jitterMs(), impairment.reorder() ? " (reordering)" : " (in order)",
                 signal.status() == null ? "" : ", " + signal.status(),
-                betaflight == null ? "" : "\n" + betaflight.details());
+                "\n" + bridge.details() + (betaflight == null ? "" : "\n" + betaflight.details()));
     }
 
     private void printStatus() {
@@ -341,6 +356,8 @@ public final class AircraftSimulator {
         if (f > 0) b.append(" | HANDOFF ").append(f).append("ms");
         String sig = signal.status();
         if (sig != null) b.append(" | ").append(sig);
+        String br = bridge.status();
+        if (br != null) b.append(" | ").append(br);
         int[] ch = rawUnits ? s.raw() : s.micros();
         if (ch != null) {
             b.append(String.format(Locale.ROOT, " | R%4d P%4d Y%4d T%4d | A1 %4d A2 %4d A3 %4d A4 %4d",
@@ -353,7 +370,6 @@ public final class AircraftSimulator {
         if (betaflight != null) {
             String ev = betaflight.recentEvent();
             if (!ev.isEmpty()) b.append(" | ").append(ev);
-            if (betaflight.bridge() == BetaflightAircraft.Bridge.HOLD) b.append(" | bridge HOLD");
         }
         b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
         b.append(String.format(Locale.ROOT, " | D%d L%s%% J%d%s | ? help", impairment.delayMs(),
@@ -413,6 +429,7 @@ public final class AircraftSimulator {
         closed = true;
         ui.shutdownNow();
         signal.close();
+        if (bridge != null) bridge.close();
         if (telemetry != null) telemetry.close();
         if (video != null) video.close();
         if (control != null) control.close();

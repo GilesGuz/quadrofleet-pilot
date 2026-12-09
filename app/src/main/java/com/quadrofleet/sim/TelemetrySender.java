@@ -13,7 +13,10 @@ import java.util.function.LongSupplier;
 
 /**
  * Advances the flight model every 50 ms and sends one CRSF frame per datagram to the station
- * (attitude 20 Hz, flight mode and GPS 5 Hz, battery 2 Hz), plus an OpenIPC status line once a second.
+ * (attitude 20 Hz, flight mode and GPS 5 Hz, battery 2 Hz). Also sends what the camera's masinaclient
+ * sends: "INIT" once at start (to the telemetry port), and every 0.5 s a status line to the OpenIPC port
+ * with RSSI and SNR always 0 (masinaclient hard-codes them), followed by a second datagram holding the
+ * modem's raw AT+QENG="servingcell" answer, which carries the real signal figures.
  */
 final class TelemetrySender implements AutoCloseable {
 
@@ -35,10 +38,12 @@ final class TelemetrySender implements AutoCloseable {
     private long tick;
     private long lastControlBytes, lastVideoBytes, lastOipcNs;
     private double cameraTempC = 45;
-    private int rssi = 72, snr = 24;
+    private final java.util.function.Supplier<String> signalLevel;
 
     TelemetrySender(SimConfig cfg, Aircraft model, LinkImpairment impairment,
-                    LongSupplier controlBytesIn, LongSupplier videoBytesOut) throws SocketException {
+                    LongSupplier controlBytesIn, LongSupplier videoBytesOut,
+                    java.util.function.Supplier<String> signalLevel) throws SocketException {
+        this.signalLevel = signalLevel;
         this.model = model;
         this.impairment = impairment;
         this.socket = new DatagramSocket();
@@ -50,6 +55,8 @@ final class TelemetrySender implements AutoCloseable {
 
     void start() {
         lastOipcNs = System.nanoTime();
+        byte[] init = {'I', 'N', 'I', 'T', 0};
+        impairment.send(LinkImpairment.Channel.TELEMETRY, socket, init, init.length, crsfDest);
         scheduler.scheduleAtFixedRate(this::safeTick, 0, TICK_MS, TimeUnit.MILLISECONDS);
     }
 
@@ -75,7 +82,7 @@ final class TelemetrySender implements AutoCloseable {
         if (tick % 10 == 0) {
             sendCrsf(CrsfTelemetry.battery(s.volts(), s.amps(), s.usedMah(), s.remainingPct()));
         }
-        if (now - lastOipcNs >= 1_000_000_000L) {
+        if (now - lastOipcNs >= 500_000_000L) {
             sendOipc(s, (now - lastOipcNs) / 1e9);
             lastOipcNs = now;
         }
@@ -86,22 +93,41 @@ final class TelemetrySender implements AutoCloseable {
         impairment.send(LinkImpairment.Channel.TELEMETRY, socket, frame, frame.length, crsfDest);
     }
 
-    /** Matches OIPCReceiverService's regex. RSSI and SNR stay positive because the regex only accepts \d+. */
+    /** The two datagrams masinaclient's status thread sends every 0.5 s. */
     private void sendOipc(FlightModel.Snapshot s, double seconds) {
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
         cameraTempC += ((s.armed() ? 58 : 48) - cameraTempC) * 0.05 + rnd.nextDouble(-0.3, 0.3);
-        rssi = Math.max(30, Math.min(95, rssi + rnd.nextInt(-2, 3)));
-        snr = Math.max(5, Math.min(35, snr + rnd.nextInt(-1, 2)));
         long ctl = controlBytesIn.getAsLong();
         long vid = videoBytesOut.getAsLong();
         int rxKBs = (int) Math.round((ctl - lastControlBytes) / 1024.0 / seconds);
         int txKBs = (int) Math.round((vid - lastVideoBytes) / 1024.0 / seconds);
         lastControlBytes = ctl;
         lastVideoBytes = vid;
-        String line = String.format(Locale.ROOT, "Temp: %d C, R: %d KB/s, T: %d KB/s, RSSI: %d, SNR: %d",
-                Math.round(cameraTempC), rxKBs, txKBs, rssi, snr);
+        String line = String.format(Locale.ROOT, "Temp: %d C, R: %d KB/s, T: %d KB/s, RSSI: 0, SNR: 0%n",
+                Math.round(cameraTempC), rxKBs, txKBs).replace("\r", "");
         byte[] data = line.getBytes(StandardCharsets.US_ASCII);
         impairment.send(LinkImpairment.Channel.TELEMETRY, socket, data, data.length, oipcDest);
+        byte[] qeng = qeng(signalLevel.get(), rnd).getBytes(StandardCharsets.US_ASCII);
+        impairment.send(LinkImpairment.Channel.TELEMETRY, socket, qeng, qeng.length, oipcDest);
+    }
+
+    /**
+     * A Quectel-style serving-cell line for the simulated signal level (RSRP, RSRQ, RSSI, SINR). The field
+     * layout follows Quectel's LTE format; the cell identity fields are made up.
+     */
+    static String qeng(String level, ThreadLocalRandom rnd) {
+        int[] v = switch (level == null ? "clean" : level) {
+            case "good" -> new int[]{-85, -8, -58, 18};
+            case "ok" -> new int[]{-95, -10, -68, 10};
+            case "meh" -> new int[]{-105, -13, -78, 3};
+            case "bad" -> new int[]{-113, -16, -85, -2};
+            case "dead" -> null;
+            default -> new int[]{-80, -7, -55, 22};
+        };
+        if (v == null) return "+QENG: \"servingcell\",\"SEARCH\"\r\n";
+        return String.format(Locale.ROOT, "+QENG: \"servingcell\",\"NOCONN\",\"LTE\",\"FDD\",302,220,1A2B3C4,123,5145,12,3,3,4D2,%d,%d,%d,%d,%d\r\n",
+                v[0] + rnd.nextInt(-2, 3), v[1] + rnd.nextInt(-1, 2), v[2] + rnd.nextInt(-2, 3), v[3] + rnd.nextInt(-2, 3),
+                Math.max(0, v[0] + 140 + rnd.nextInt(-2, 3)));
     }
 
     @Override
