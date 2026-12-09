@@ -52,7 +52,7 @@ final class VideoSource implements AutoCloseable {
 
     private final SimConfig cfg;
     private final LinkImpairment impairment;
-    private final FlightModel model;
+    private final Aircraft model;
     private final AtomicLong bytesForwarded = new AtomicLong();
     private final AtomicLong framesRendered = new AtomicLong();
     private final Deque<String> gstOutput = new ArrayDeque<>();
@@ -63,7 +63,7 @@ final class VideoSource implements AutoCloseable {
     private ServerSocket sceneServer;
     private volatile String status = "off";
 
-    VideoSource(SimConfig cfg, LinkImpairment impairment, FlightModel model) {
+    VideoSource(SimConfig cfg, LinkImpairment impairment, Aircraft model) {
         this.cfg = cfg;
         this.impairment = impairment;
         this.model = model;

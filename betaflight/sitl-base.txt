@@ -1,0 +1,9 @@
+# QuadroFleet simulator: settings Betaflight SITL needs to talk to the simulator.
+# make-sitl-config.py puts these after your own diff, so they win.
+
+# UART1 (tcp 5761) stays MSP for the Configurator; UART2 (tcp 5762) is MSP for the simulator's status poll
+serial UART1 1 115200 57600 0 115200
+serial UART2 1 115200 57600 0 115200
+
+# RC comes from the simulator over UDP 9004 (the real quad's CRSF receiver is not compiled into SITL)
+feature RX_UDP

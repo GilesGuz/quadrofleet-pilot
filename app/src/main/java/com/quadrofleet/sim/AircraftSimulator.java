@@ -37,13 +37,17 @@ public final class AircraftSimulator {
               l <pct>  packet loss on outbound video + telemetry, e.g. l 0, l 0.3, l 10
               j <ms>   random extra delay 0..ms on outbound video + telemetry, in order, e.g. j 0, j 40
               jr <ms>  like j, but packets may arrive out of order (worst case; the station has no jitter buffer)
+              bridge stop|hold   Betaflight only: on link loss, the drone bridge stops sending (FC failsafes)
+                                 or keeps repeating the last frame (FC never notices)
+              reset    Betaflight only: put the quad back on the pad
               s        poll the station's /health        r   reset stall/jitter counters
               u        toggle microseconds / raw CRSF    i   details (video, counters)
               ?        this help                         q   quit""";
 
     private final SimConfig cfg;
     private final LinkImpairment impairment = new LinkImpairment();
-    private final FlightModel model;
+    private Aircraft model;
+    private BetaflightAircraft betaflight;
     private ControlReceiver control;
     private TelemetrySender telemetry;
     private VideoSource video;
@@ -61,7 +65,6 @@ public final class AircraftSimulator {
 
     private AircraftSimulator(SimConfig cfg) {
         this.cfg = cfg;
-        this.model = new FlightModel(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah);
         this.health = new HealthProbe(cfg.healthUrl);
         this.signal = new SignalConditions(impairment, this::message);
     }
@@ -87,6 +90,25 @@ public final class AircraftSimulator {
             System.exit(1);
         }
         System.out.println("CRSF self-test OK: attitude, battery, flight mode and GPS decode with jcrsf 0.0.2");
+
+        if (cfg.betaflight) {
+            try {
+                betaflight = new BetaflightAircraft(cfg);
+            } catch (BindException e) {
+                System.out.println("Cannot listen on UDP " + QuadPhysics.MOTOR_PORT + " for Betaflight's motor outputs: "
+                        + "already in use (another simulator running?).");
+                System.exit(1);
+                return;
+            }
+            betaflight.start();
+            model = betaflight;
+            System.out.printf(Locale.ROOT, "Betaflight SITL at %s: sensors -> udp %d, RC -> udp %d, motors <- udp %d, "
+                            + "status <- MSP tcp %d%n", cfg.bfHost, QuadPhysics.STATE_PORT, BetaflightAircraft.RC_PORT,
+                    QuadPhysics.MOTOR_PORT, cfg.bfMspPort);
+            System.out.println("Bridge mode: stop (link loss reaches Betaflight). Type \"bridge hold\" to repeat the last frame instead.");
+        } else {
+            model = new FlightModel(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah);
+        }
 
         try {
             control = new ControlReceiver(cfg.controlPort, model, impairment);
@@ -200,6 +222,25 @@ public final class AircraftSimulator {
                     return "jitter 0.." + impairment.jitterMs() + " ms extra on outbound video + telemetry, "
                             + (impairment.reorder() ? "packets may arrive OUT OF ORDER" : "packets stay in order") + note;
                 }
+                case "bridge" -> {
+                    if (betaflight == null) return "bridge only applies with --betaflight";
+                    if (arg == null) return "bridge " + betaflight.bridge().name().toLowerCase(Locale.ROOT)
+                            + " (bridge stop | bridge hold)";
+                    BetaflightAircraft.Bridge b = switch (arg) {
+                        case "stop" -> BetaflightAircraft.Bridge.STOP;
+                        case "hold" -> BetaflightAircraft.Bridge.HOLD;
+                        default -> throw new IllegalArgumentException("usage: bridge stop | bridge hold");
+                    };
+                    betaflight.setBridge(b);
+                    return b == BetaflightAircraft.Bridge.STOP
+                            ? "bridge stop: when control stops arriving, Betaflight sees RX loss and runs its failsafe"
+                            : "bridge hold: when control stops arriving, the last frame keeps going to Betaflight; it never failsafes";
+                }
+                case "reset" -> {
+                    if (betaflight == null) return "reset only applies with --betaflight";
+                    betaflight.reset();
+                    return "quad back on the pad (disarm first if it is still armed)";
+                }
                 case "s" -> {
                     return health.poll();
                 }
@@ -240,7 +281,7 @@ public final class AircraftSimulator {
                         control   frames %d from %s, malformed %d, CRC errors %d, dropped by blackout %d
                         telemetry sent %d, dropped %d     video %s: sent %d, dropped %d, frames drawn %d
                         model     %s%s  roll %.1f pitch %.1f hdg %.0f  alt %.1f m  speed %.1f m/s  %.2f V %.1f A %d mAh %d%%
-                        impair    delay %d ms each way, loss %s%%, jitter 0..%d ms%s%s""",
+                        impair    delay %d ms each way, loss %s%%, jitter 0..%d ms%s%s%s""",
                 s.frames(), s.source(), s.malformed(), s.crcErrors(), impairment.dropped(LinkImpairment.Channel.CONTROL),
                 impairment.sent(LinkImpairment.Channel.TELEMETRY), impairment.dropped(LinkImpairment.Channel.TELEMETRY),
                 video == null ? "off" : video.status(), impairment.sent(LinkImpairment.Channel.VIDEO),
@@ -249,7 +290,8 @@ public final class AircraftSimulator {
                 m.rollDeg(), m.pitchDeg(), m.headingDeg(), m.altM(), m.speedMs(), m.volts(), m.amps(), m.usedMah(),
                 m.remainingPct(), impairment.delayMs(), SignalConditions.fmtLoss(impairment.lossPercent()),
                 impairment.jitterMs(), impairment.reorder() ? " (reordering)" : " (in order)",
-                signal.status() == null ? "" : ", " + signal.status());
+                signal.status() == null ? "" : ", " + signal.status(),
+                betaflight == null ? "" : "\n" + betaflight.details());
     }
 
     private void printStatus() {
@@ -305,7 +347,14 @@ public final class AircraftSimulator {
                     ch[0], ch[1], ch[3], ch[2], ch[4], ch[5], ch[6], ch[7]));
         }
         b.append(" | ").append(m.mode());
-        if (!m.armed() && !m.armBlockReason().isEmpty()) b.append('(').append(m.armBlockReason()).append(')');
+        if (!m.armed() && !m.armBlockReason().isEmpty()) {
+            b.append(betaflight == null ? "(" : " ARM BLOCKED: (").append(m.armBlockReason()).append(')');
+        }
+        if (betaflight != null) {
+            String ev = betaflight.recentEvent();
+            if (!ev.isEmpty()) b.append(" | ").append(ev);
+            if (betaflight.bridge() == BetaflightAircraft.Bridge.HOLD) b.append(" | bridge HOLD");
+        }
         b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
         b.append(String.format(Locale.ROOT, " | D%d L%s%% J%d%s | ? help", impairment.delayMs(),
                 SignalConditions.fmtLoss(impairment.lossPercent()), impairment.jitterMs(), impairment.reorder() ? "r" : ""));
@@ -368,5 +417,6 @@ public final class AircraftSimulator {
         if (video != null) video.close();
         if (control != null) control.close();
         impairment.close();
+        if (model != null) model.close();
     }
 }

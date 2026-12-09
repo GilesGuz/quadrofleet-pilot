@@ -25,7 +25,7 @@ final class ControlReceiver implements AutoCloseable {
     private static final int INTERVAL_WINDOW = 100;
 
     private final DatagramSocket socket;
-    private final FlightModel model;
+    private final Aircraft model;
     private final LinkImpairment impairment;
     private final FrameProcessor processor = new FrameProcessor();
     private final Thread thread;
@@ -49,7 +49,7 @@ final class ControlReceiver implements AutoCloseable {
     private final AtomicLong malformed = new AtomicLong();
     private final AtomicLong bytes = new AtomicLong();
 
-    ControlReceiver(int port, FlightModel model, LinkImpairment impairment) throws SocketException {
+    ControlReceiver(int port, Aircraft model, LinkImpairment impairment) throws SocketException {
         this.socket = new DatagramSocket(null);
         this.socket.bind(new InetSocketAddress("0.0.0.0", port));
         this.socket.setSoTimeout(100);

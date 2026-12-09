@@ -14,7 +14,7 @@ package com.quadrofleet.sim;
  * <p>Frames: east/north/up in metres from the start point; yaw is a compass heading (clockwise from
  * north); pitch is positive nose-up; roll is positive right-wing-down.
  */
-final class FlightModel {
+final class FlightModel implements Aircraft {
 
     static final long FAILSAFE_DISPLAY_MS = 300;
     static final long FAILSAFE_DROP_MS = 1500;
@@ -59,7 +59,8 @@ final class FlightModel {
     }
 
     /** Called for every decoded control frame. {@code us} holds CH1..CH16 in microseconds (AETR order). */
-    synchronized void onChannels(int[] us, long nowNs) {
+    @Override
+    public synchronized void onChannels(int[] us, long nowNs) {
         roll = us[0];
         pitch = us[1];
         throttle = us[2];
@@ -97,7 +98,8 @@ final class FlightModel {
     }
 
     /** Advances the simulation to {@code nowNs}; safe to call from several threads. */
-    synchronized void advance(long nowNs) {
+    @Override
+    public synchronized void advance(long nowNs) {
         if (lastStepNs == 0) {
             lastStepNs = nowNs;
             return;
@@ -169,7 +171,8 @@ final class FlightModel {
                 cp * cr};
     }
 
-    synchronized Snapshot snapshot(long nowNs) {
+    @Override
+    public synchronized Snapshot snapshot(long nowNs) {
         long gap = controlGapMs(nowNs);
         String mode = gap >= FAILSAFE_DISPLAY_MS ? "!FS!" : (armed ? "STAB" : "STAB*");
         int remaining = (int) Math.round(100 * (1 - clamp(usedMah / capacityMah, 0, 1)));

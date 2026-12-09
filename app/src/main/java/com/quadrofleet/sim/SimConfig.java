@@ -31,6 +31,10 @@ final class SimConfig {
     int cells = 1;
     int capacityMah = 450;
 
+    boolean betaflight = false;   // fly Betaflight SITL instead of the built-in model
+    String bfHost = "127.0.0.1";
+    int bfMspPort = 5762;         // SITL UART2, set to MSP by betaflight/sitl-base.txt
+
     static SimConfig parse(String[] args) {
         SimConfig c = new SimConfig();
         for (int i = 0; i < args.length; i++) {
@@ -58,6 +62,12 @@ final class SimConfig {
                 case "--lon" -> c.lon = Double.parseDouble(next(args, ++i, a));
                 case "--cells" -> c.cells = intArg(args, ++i, a);
                 case "--capacity" -> c.capacityMah = intArg(args, ++i, a);
+                case "--betaflight" -> c.betaflight = true;
+                case "--bf-host" -> {
+                    c.betaflight = true;
+                    c.bfHost = next(args, ++i, a);
+                }
+                case "--bf-msp-port" -> c.bfMspPort = intArg(args, ++i, a);
                 case "--help", "-h" -> {
                     printUsage();
                     System.exit(0);
@@ -69,6 +79,15 @@ final class SimConfig {
         c.width = Math.max(64, c.width - c.width % 4);
         c.height = Math.max(64, c.height - c.height % 2);
         c.fps = Math.max(5, Math.min(60, c.fps));
+        if (c.betaflight && c.lat == 0 && c.lon == 0) {
+            // Betaflight's GPS Rescue wants a real-looking position: farmland in southwestern Ontario
+            c.lat = 43.0500;
+            c.lon = -80.6500;
+        }
+        if (c.betaflight && c.cells == 1 && !hasOption(args, "--cells")) {
+            c.cells = 4;
+            c.capacityMah = hasOption(args, "--capacity") ? c.capacityMah : 1300;
+        }
         return c;
     }
 
@@ -90,7 +109,18 @@ final class SimConfig {
                   --lat D --lon D         simulated start position (default 0, 0)
                   --cells N --capacity MAH          battery (default 1S, 450 mAh)
                   --lines                 print one status line per second instead of redrawing
+                  --betaflight            fly Betaflight SITL (see betaflight/README.md) instead of the
+                                          built-in model; default 4S 1300 mAh, start in SW Ontario
+                  --bf-host <host>        where SITL runs (default 127.0.0.1; implies --betaflight)
+                  --bf-msp-port <p>       SITL MSP port for status (default 5762 = UART2)
                 """);
+    }
+
+    private static boolean hasOption(String[] args, String opt) {
+        for (String a : args) {
+            if (a.equals(opt)) return true;
+        }
+        return false;
     }
 
     private static String next(String[] args, int i, String opt) {

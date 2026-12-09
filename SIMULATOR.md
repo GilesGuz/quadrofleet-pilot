@@ -9,6 +9,8 @@ Use two console windows in the repository folder:
 1. `run-loopback-station.bat` (or `gradlew.bat :app:runLoopback`). Plug in the Pocket, press **CONNECT** with drone IP `127.0.0.1`.
 2. `run-sim.bat` (or `gradlew.bat :app:sim`).
 
+To fly the real Betaflight firmware (arming checks, failsafe, GPS Rescue, your quad's own settings) instead of the built-in model, see [BETAFLIGHT.md](BETAFLIGHT.md).
+
 `run-sim.bat` gives a live status line that redraws five times a second. `gradlew.bat :app:sim` works too, but Gradle prints the status as one new line per second.
 
 ## Why the station needs `runLoopback`

@@ -1,0 +1,4 @@
+# Used only when no diff from the real quad is given: ARM on AUX1 high, ANGLE always on
+# (matches the simulator's built-in model and QuadroFleet's default channel map)
+aux 0 0 0 1700 2100 0 0
+aux 1 1 0 900 2100 0 0

@@ -19,7 +19,7 @@ final class TelemetrySender implements AutoCloseable {
 
     private static final long TICK_MS = 50;
 
-    private final FlightModel model;
+    private final Aircraft model;
     private final LinkImpairment impairment;
     private final DatagramSocket socket;
     private final InetSocketAddress crsfDest;
@@ -37,7 +37,7 @@ final class TelemetrySender implements AutoCloseable {
     private double cameraTempC = 45;
     private int rssi = 72, snr = 24;
 
-    TelemetrySender(SimConfig cfg, FlightModel model, LinkImpairment impairment,
+    TelemetrySender(SimConfig cfg, Aircraft model, LinkImpairment impairment,
                     LongSupplier controlBytesIn, LongSupplier videoBytesOut) throws SocketException {
         this.model = model;
         this.impairment = impairment;
