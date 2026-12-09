@@ -1,0 +1,100 @@
+package com.quadrofleet.sim;
+
+/**
+ * Command-line options for the aircraft-in-the-loop simulator.
+ *
+ * <p>Port defaults match QuadroFleet's application.properties, except the control port.
+ * On one PC the station already owns UDP 2223 for incoming telemetry, so the simulator
+ * listens for control on 2225 and {@link LoopbackStation} points the station there.
+ */
+final class SimConfig {
+
+    String stationHost = "127.0.0.1";
+    int controlPort = 2225;       // simulator listens here for CRSF channels from the station
+    int telemetryPort = 2223;     // station's telemetry.stream.receiver.port
+    int oipcPort = 2224;          // station's oipc.stream.receiver.port
+    int videoPort = 10900;        // station's VideoRelayService external port
+    int videoInPort = 10950;      // gst-launch sends here; the simulator forwards to videoPort
+    String healthUrl = "http://localhost:8090/health";
+
+    boolean video = true;
+    String encoder = null;        // full encoder element string override, e.g. "x265enc bitrate=800"
+    int width = 1280;
+    int height = 720;
+    int fps = 30;
+    int bitrateKbps = 1500;
+
+    boolean lineMode = false;     // print a new status line each second (for Gradle-hosted runs)
+    double lat = 0.0;
+    double lon = 0.0;
+    int cells = 1;
+    int capacityMah = 450;
+    int modeAux = 2;              // AUX channel (1-4) that selects STAB/AIR; AUX1 is ARM
+
+    static SimConfig parse(String[] args) {
+        SimConfig c = new SimConfig();
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            switch (a) {
+                case "--station" -> c.stationHost = next(args, ++i, a);
+                case "--control-port" -> c.controlPort = intArg(args, ++i, a);
+                case "--telemetry-port" -> c.telemetryPort = intArg(args, ++i, a);
+                case "--oipc-port" -> c.oipcPort = intArg(args, ++i, a);
+                case "--video-port" -> c.videoPort = intArg(args, ++i, a);
+                case "--video-in-port" -> c.videoInPort = intArg(args, ++i, a);
+                case "--health" -> c.healthUrl = next(args, ++i, a);
+                case "--no-video" -> c.video = false;
+                case "--encoder" -> c.encoder = next(args, ++i, a);
+                case "--size" -> {
+                    String[] wh = next(args, ++i, a).toLowerCase().split("x");
+                    c.width = Integer.parseInt(wh[0]);
+                    c.height = Integer.parseInt(wh[1]);
+                }
+                case "--fps" -> c.fps = intArg(args, ++i, a);
+                case "--bitrate" -> c.bitrateKbps = intArg(args, ++i, a);
+                case "--lines" -> c.lineMode = true;
+                case "--lat" -> c.lat = Double.parseDouble(next(args, ++i, a));
+                case "--lon" -> c.lon = Double.parseDouble(next(args, ++i, a));
+                case "--cells" -> c.cells = intArg(args, ++i, a);
+                case "--capacity" -> c.capacityMah = intArg(args, ++i, a);
+                case "--mode-aux" -> c.modeAux = Math.max(1, Math.min(4, intArg(args, ++i, a)));
+                case "--help", "-h" -> {
+                    printUsage();
+                    System.exit(0);
+                }
+                default -> throw new IllegalArgumentException("Unknown option: " + a + " (try --help)");
+            }
+        }
+        return c;
+    }
+
+    static void printUsage() {
+        System.out.println("""
+                QuadroFleet aircraft-in-the-loop simulator
+
+                  --station <host>        where to send telemetry/video (default 127.0.0.1)
+                  --control-port <p>      listen for CRSF channels (default 2225; use 2223 on a second PC)
+                  --telemetry-port <p>    station CRSF telemetry port (default 2223)
+                  --oipc-port <p>         station OpenIPC status port (default 2224)
+                  --video-port <p>        station video port (default 10900)
+                  --video-in-port <p>     local port gst-launch sends to (default 10950)
+                  --health <url>          station health URL (default http://localhost:8090/health)
+                  --no-video              do not start gst-launch
+                  --encoder "<element>"   H.265 encoder element and properties to use instead of auto-detect
+                  --size WxH --fps N --bitrate KBPS   test pattern settings (default 1280x720, 30, 1500)
+                  --lat D --lon D         simulated start position (default 0, 0)
+                  --cells N --capacity MAH          battery (default 1S, 450 mAh)
+                  --mode-aux N            AUX channel 1-4 selecting STAB/AIR (default 2; AUX1 is ARM)
+                  --lines                 print one status line per second instead of redrawing
+                """);
+    }
+
+    private static String next(String[] args, int i, String opt) {
+        if (i >= args.length) throw new IllegalArgumentException(opt + " needs a value");
+        return args[i];
+    }
+
+    private static int intArg(String[] args, int i, String opt) {
+        return Integer.parseInt(next(args, i, opt));
+    }
+}

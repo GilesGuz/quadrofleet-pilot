@@ -1,0 +1,81 @@
+# Aircraft-in-the-loop simulator
+
+A stand-in for the SSC30KQ camera and Betaflight flight controller, so the station can be tested on one Windows PC with the RadioMaster Pocket before any hardware is connected. The simulator is new code in `app/src/main/java/com/quadrofleet/sim`. No existing station source file or `application.properties` is changed.
+
+## Run it
+
+Use two console windows in the repository folder:
+
+1. `run-loopback-station.bat` (or `gradlew.bat :app:runLoopback`). Plug in the Pocket, press **CONNECT** with drone IP `127.0.0.1`.
+2. `run-sim.bat` (or `gradlew.bat :app:sim`).
+
+`run-sim.bat` gives a live status line that redraws five times a second. `gradlew.bat :app:sim` works too, but Gradle prints the status as one new line per second.
+
+## Why the station needs `runLoopback`
+
+The station listens on UDP 2223 for telemetry and also sends control to port 2223. On one PC only one program can own 2223, so the simulator cannot receive control there. `runLoopback` starts the unmodified station through `LoopbackStation`, which changes two values in memory before the station starts:
+
+- the control target port becomes 2225;
+- the default drone IP becomes 127.0.0.1.
+
+No file changes. With a plain `gradlew.bat run`, the station sends control to itself and the simulator reports "No control frames yet". `-PsimControlPort=N` moves both sides to another port.
+
+## Ports on 127.0.0.1
+
+| Traffic | From → to |
+|---|---|
+| CRSF channels (50 Hz) | station → simulator UDP 2225 |
+| CRSF telemetry | simulator → station UDP 2223 |
+| OpenIPC status (1 Hz) | simulator → station UDP 2224 |
+| H.265 RTP video | gst-launch → simulator 10950 → (impairments) → station 10900 |
+| Health | simulator → `http://localhost:8090/health` |
+
+Windows Firewall does not filter loopback traffic.
+
+## Commands
+
+Type a command, then press Enter. The status line may overwrite what you type; the command still works.
+
+| Command | Effect |
+|---|---|
+| `h [s]` | tower handoff: blackout video, telemetry and control for s seconds (default 3) |
+| `hv [s]` / `ht [s]` | blackout video only / telemetry only |
+| `l 0` / `l 10` / `l 25` | random loss % on outbound video and telemetry |
+| `j <ms>` | random 0..ms delay (and reordering) on outbound video and telemetry |
+| `s` | poll the station's `/health` and print how old each timestamp is |
+| `r` | reset stall and jitter counters |
+| `u` | toggle microseconds / raw CRSF ticks (raw matches Wireshark captures) |
+| `i` | details: counters, encoder, model state |
+| `q` | quit (also stops gst-launch) |
+
+## What the simulated aircraft does
+
+- **Arming:** AUX1 above 1500 µs arms only on a low-to-high edge with throttle below 1050 µs. It never arms if AUX1 is already high in the first frame received, which is Betaflight's ARMSWITCH rule.
+- **Mode:** AUX2 selects `STAB` or `AIR` (`--mode-aux N` picks another AUX channel). The mode string ends with `*` while disarmed, as Betaflight sends it.
+- **Failsafe:** with no control for 300 ms the mode shows `!FS!`. After 1.5 s the model disarms (Betaflight "Drop") and needs an AUX1 toggle to re-arm.
+- **Movement:** sticks tilt the attitude, yaw turns the heading, throttle above about 45% climbs, and pitch forward moves the GPS position.
+- **Battery:** drains slowly (`--cells`, `--capacity`).
+
+## What you should expect the station to show
+
+These are real station or library behaviours that the simulator exposes on purpose:
+
+- **Armed indicator:** the OSD always shows DISARMED, because the station never decodes the armed state.
+- **Mode rewrite:** the station rewrites `STAB*` to `ANGLE`, so the disarmed marker disappears.
+- **Ground speed:** reads about 36% of the true value (jcrsf 0.0.2 scaling).
+- **Pitch:** can be off by up to about 1.5° (jcrsf 0.0.2 byte offset).
+- **Frozen video:** during a video blackout the last frame stays on screen with no warning. The burned-in running time (top left) and clock (top right) stop, which is how you tell a frozen picture from a still scene.
+
+## Video encoder
+
+The simulator finds `gst-launch-1.0` the same way the station finds GStreamer, through the `GSTREAMER_1_0_ROOT_*` variables, falling back to PATH. It tries these encoders in order, each with a 1-second GOP and low-latency settings:
+
+1. `x265enc` (GPL codecs in the "Complete" install)
+2. `mfh265enc` (Windows Media Foundation)
+3. `nvh265enc` (NVIDIA)
+
+If none starts, it prints why and keeps running without video. Override the encoder with `--encoder "<element and properties>"`.
+
+## Options
+
+Run `run-sim.bat --help`. Common ones: `--no-video`, `--size 640x360`, `--fps 30`, `--bitrate 800`, `--lat 45.0 --lon -75.0`, `--cells 1 --capacity 450`.

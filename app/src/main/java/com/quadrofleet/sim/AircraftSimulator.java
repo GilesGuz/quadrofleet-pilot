@@ -1,0 +1,291 @@
+package com.quadrofleet.sim;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.BindException;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Aircraft-in-the-loop simulator for QuadroFleet Pilot. Stands in for the camera and flight
+ * controller on 127.0.0.1: receives CRSF channels, returns CRSF telemetry, OpenIPC status and an
+ * H.265 RTP test stream, and injects cellular faults from typed console commands.
+ *
+ * <p>Run the station with {@code gradlew.bat :app:runLoopback} and this with {@code run-sim.bat}
+ * (best console) or {@code gradlew.bat :app:sim}.
+ */
+public final class AircraftSimulator {
+
+    private static final Object CONSOLE = new Object();
+    private static final String HELP = """
+            Commands (type, then Enter):
+              h [s]    tower handoff: blackout video + telemetry + control for s seconds (default 3)
+              hv [s]   blackout video only          ht [s]   blackout telemetry only (CRSF + OpenIPC)
+              l <pct>  packet loss on outbound video + telemetry, e.g. l 0, l 10, l 25
+              j <ms>   random jitter 0..ms on outbound video + telemetry, e.g. j 0, j 80
+              s        poll the station's /health        r   reset stall/jitter counters
+              u        toggle microseconds / raw CRSF    i   details (video, counters)
+              ?        this help                         q   quit""";
+
+    private final SimConfig cfg;
+    private final LinkImpairment impairment = new LinkImpairment();
+    private final FlightModel model;
+    private ControlReceiver control;
+    private TelemetrySender telemetry;
+    private VideoSource video;
+    private final HealthProbe health;
+    private final ScheduledExecutorService ui = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "sim-status");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile boolean rawUnits;
+    private int lastLineLength;
+    private final long startNs = System.nanoTime();
+    private boolean hintShown;
+
+    private AircraftSimulator(SimConfig cfg) {
+        this.cfg = cfg;
+        this.model = new FlightModel(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah, cfg.modeAux);
+        this.health = new HealthProbe(cfg.healthUrl);
+    }
+
+    public static void main(String[] args) throws Exception {
+        SimConfig cfg;
+        try {
+            cfg = SimConfig.parse(args);
+        } catch (IllegalArgumentException e) {
+            System.out.println(e.getMessage());
+            SimConfig.printUsage();
+            System.exit(2);
+            return;
+        }
+        new AircraftSimulator(cfg).run();
+    }
+
+    private void run() throws Exception {
+        System.out.println("QuadroFleet aircraft-in-the-loop simulator");
+        String selfTest = CrsfTelemetry.selfTest();
+        if (selfTest != null) {
+            System.out.println("CRSF self-test FAILED (jcrsf could not decode our telemetry): " + selfTest);
+            System.exit(1);
+        }
+        System.out.println("CRSF self-test OK: attitude, battery, flight mode and GPS decode with jcrsf 0.0.2");
+
+        try {
+            control = new ControlReceiver(cfg.controlPort, model, impairment);
+        } catch (BindException e) {
+            System.out.println("Cannot listen on UDP " + cfg.controlPort + ": already in use.");
+            if (cfg.controlPort == 2223) {
+                System.out.println("On one PC the station owns UDP 2223 (telemetry). Start the station with");
+                System.out.println("  gradlew.bat :app:runLoopback   (sends control to 127.0.0.1:2225)");
+                System.out.println("and keep this simulator on its default --control-port 2225.");
+            } else {
+                System.out.println("Another program (perhaps a second simulator) is using it. Close it or pick");
+                System.out.println("another port with --control-port N and -Dquadrofleet.sim.controlPort=N for the station.");
+            }
+            System.exit(1);
+            return;
+        }
+        control.start();
+
+        if (cfg.video) {
+            video = new VideoSource(cfg, impairment);
+            video.start();
+        } else {
+            System.out.println("[video] disabled (--no-video)");
+        }
+
+        telemetry = new TelemetrySender(cfg, model, impairment, control::bytesReceived,
+                () -> video == null ? 0 : video.bytesForwarded());
+        telemetry.start();
+
+        System.out.printf(Locale.ROOT, "Listening for control on 0.0.0.0:%d; telemetry -> %s:%d, OpenIPC -> %s:%d, "
+                        + "video -> %s:%d%n", cfg.controlPort, cfg.stationHost, cfg.telemetryPort,
+                cfg.stationHost, cfg.oipcPort, cfg.stationHost, cfg.videoPort);
+        System.out.println("Station: gradlew.bat :app:runLoopback, then CONNECT with drone IP 127.0.0.1");
+        System.out.println(HELP);
+        System.out.println();
+
+        Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown, "sim-shutdown"));
+        long period = cfg.lineMode ? 1000 : 200;
+        ui.scheduleAtFixedRate(this::printStatus, period, period, TimeUnit.MILLISECONDS);
+        commandLoop();
+        shutdown();
+        System.exit(0);
+    }
+
+    private void commandLoop() throws Exception {
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
+        String line;
+        while ((line = in.readLine()) != null) {
+            String cmd = line.trim().toLowerCase(Locale.ROOT);
+            if (cmd.isEmpty()) continue;
+            if (cmd.equals("q") || cmd.equals("quit") || cmd.equals("exit")) return;
+            message(handle(cmd));
+        }
+        // stdin closed (e.g. Gradle without input): keep running until the process is stopped
+        Thread.currentThread().join();
+    }
+
+    private String handle(String cmd) {
+        String[] parts = cmd.replaceAll("^([a-z?]+)(\\d)", "$1 $2").split("\\s+");
+        String op = parts[0];
+        String arg = parts.length > 1 ? parts[1] : null;
+        try {
+            switch (op) {
+                case "h", "hv", "ht" -> {
+                    long ms = Math.round((arg == null ? 3 : Double.parseDouble(arg)) * 1000);
+                    LinkImpairment.Channel[] channels = switch (op) {
+                        case "hv" -> new LinkImpairment.Channel[]{LinkImpairment.Channel.VIDEO};
+                        case "ht" -> new LinkImpairment.Channel[]{LinkImpairment.Channel.TELEMETRY};
+                        default -> LinkImpairment.Channel.values();
+                    };
+                    impairment.blackout(ms, channels);
+                    return String.format(Locale.ROOT, "handoff blackout %.1f s: %s", ms / 1000.0,
+                            op.equals("h") ? "video + telemetry + control" : op.equals("hv") ? "video" : "telemetry");
+                }
+                case "l" -> {
+                    impairment.setLossPercent(Integer.parseInt(require(arg, "l <percent>")));
+                    return "packet loss " + impairment.lossPercent() + "% on outbound video + telemetry";
+                }
+                case "j" -> {
+                    impairment.setJitterMs(Integer.parseInt(require(arg, "j <ms>")));
+                    return "jitter 0.." + impairment.jitterMs() + " ms on outbound video + telemetry";
+                }
+                case "s" -> {
+                    return health.poll();
+                }
+                case "r" -> {
+                    control.resetStats();
+                    return "stall and jitter counters reset";
+                }
+                case "u" -> {
+                    rawUnits = !rawUnits;
+                    return "channel display: " + (rawUnits ? "raw CRSF ticks (172-1811, 992 = centre)" : "microseconds");
+                }
+                case "i" -> {
+                    return details();
+                }
+                case "?", "help" -> {
+                    return HELP;
+                }
+                default -> {
+                    return "unknown command '" + cmd + "' (type ? for help)";
+                }
+            }
+        } catch (NumberFormatException e) {
+            return "not a number: " + arg;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    private static String require(String arg, String usage) {
+        if (arg == null) throw new IllegalArgumentException("usage: " + usage);
+        return arg;
+    }
+
+    private String details() {
+        ControlReceiver.Stats s = control.stats();
+        FlightModel.Snapshot m = model.snapshot(System.nanoTime());
+        return String.format(Locale.ROOT, """
+                        control   frames %d from %s, malformed %d, CRC errors %d, dropped by blackout %d
+                        telemetry sent %d, dropped %d     video %s: sent %d, dropped %d
+                        model     %s%s  roll %.1f pitch %.1f hdg %.0f  alt %.1f m  speed %.1f m/s  %.2f V %.1f A %d mAh %d%%
+                        impair    loss %d%%  jitter 0..%d ms""",
+                s.frames(), s.source(), s.malformed(), s.crcErrors(), impairment.dropped(LinkImpairment.Channel.CONTROL),
+                impairment.sent(LinkImpairment.Channel.TELEMETRY), impairment.dropped(LinkImpairment.Channel.TELEMETRY),
+                video == null ? "off" : video.status(), impairment.sent(LinkImpairment.Channel.VIDEO),
+                impairment.dropped(LinkImpairment.Channel.VIDEO),
+                m.mode(), m.armBlockReason().isEmpty() ? "" : " (blocked: " + m.armBlockReason() + ")",
+                m.rollDeg(), m.pitchDeg(), m.headingDeg(), m.altM(), m.speedMs(), m.volts(), m.amps(), m.usedMah(),
+                m.remainingPct(), impairment.lossPercent(), impairment.jitterMs());
+    }
+
+    private void printStatus() {
+        try {
+            String line = statusLine();
+            synchronized (CONSOLE) {
+                if (cfg.lineMode) {
+                    System.out.println(line);
+                } else {
+                    int pad = Math.max(0, lastLineLength - line.length());
+                    System.out.print("\r" + line + " ".repeat(pad));
+                    System.out.flush();
+                    lastLineLength = line.length();
+                }
+            }
+            maybeShowHint();
+        } catch (Throwable t) {
+            System.err.println("\n[status] " + t);
+        }
+    }
+
+    private String statusLine() {
+        ControlReceiver.Stats s = control.stats();
+        FlightModel.Snapshot m = model.snapshot(System.nanoTime());
+        StringBuilder b = new StringBuilder(140);
+        if (s.gapMs() < 0) {
+            b.append("RX waiting on :").append(cfg.controlPort);
+        } else if (s.gapMs() > ControlReceiver.STALL_MS) {
+            b.append(String.format(Locale.ROOT, "RX STALL %.1fs", s.gapMs() / 1000.0));
+        } else {
+            b.append(String.format(Locale.ROOT, "RX %2dHz %4.1f+-%.1fms", s.hz(), s.meanIntervalMs(), s.jitterMs()));
+        }
+        int[] ch = rawUnits ? s.raw() : s.micros();
+        if (ch != null) {
+            b.append(String.format(Locale.ROOT, " | R%4d P%4d Y%4d T%4d | A1 %4d A2 %4d A3 %4d A4 %4d",
+                    ch[0], ch[1], ch[3], ch[2], ch[4], ch[5], ch[6], ch[7]));
+        }
+        b.append(" | ").append(m.mode());
+        if (!m.armed() && !m.armBlockReason().isEmpty()) b.append('(').append(m.armBlockReason()).append(')');
+        b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));
+        b.append(String.format(Locale.ROOT, " | L%d%% J%d", impairment.lossPercent(), impairment.jitterMs()));
+        long v = impairment.blackoutRemainingMs(LinkImpairment.Channel.VIDEO);
+        long t = impairment.blackoutRemainingMs(LinkImpairment.Channel.TELEMETRY);
+        long c = impairment.blackoutRemainingMs(LinkImpairment.Channel.CONTROL);
+        if (v > 0 || t > 0 || c > 0) {
+            b.append(" | BLACKOUT");
+            if (v > 0) b.append(String.format(Locale.ROOT, " v%.1f", v / 1000.0));
+            if (t > 0) b.append(String.format(Locale.ROOT, " t%.1f", t / 1000.0));
+            if (c > 0) b.append(String.format(Locale.ROOT, " c%.1f", c / 1000.0));
+        }
+        return b.toString();
+    }
+
+    private void maybeShowHint() {
+        if (hintShown || (System.nanoTime() - startNs) < 8_000_000_000L) return;
+        hintShown = true;
+        if (control.stats().frames() == 0) {
+            message("No control frames yet on UDP " + cfg.controlPort + ". Start the station with "
+                    + "gradlew.bat :app:runLoopback (plain :app:run sends control to 2223, not here)\n"
+                    + "and press CONNECT with drone IP 127.0.0.1.");
+        }
+    }
+
+    private void message(String text) {
+        synchronized (CONSOLE) {
+            if (!cfg.lineMode) {
+                System.out.print("\r" + " ".repeat(lastLineLength) + "\r");
+                lastLineLength = 0;
+            }
+            System.out.println(text);
+            System.out.flush();
+        }
+    }
+
+    private volatile boolean closed;
+
+    private void shutdown() {
+        if (closed) return;
+        closed = true;
+        ui.shutdownNow();
+        if (telemetry != null) telemetry.close();
+        if (video != null) video.close();
+        if (control != null) control.close();
+        impairment.close();
+    }
+}

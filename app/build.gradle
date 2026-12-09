@@ -83,3 +83,53 @@ task fatJar(type: Jar) {
 
 
 
+// ---- Aircraft-in-the-loop simulator (local testing; sources in com.quadrofleet.sim) ----
+// gradlew.bat :app:runLoopback   station with control sent to the simulator on 127.0.0.1:2225
+// gradlew.bat :app:sim           simulator under Gradle (prints one status line per second)
+// run-sim.bat                    simulator in its own console window (live single-line status)
+// Options: -PsimControlPort=N changes the control port for both; -PsimArgs="--no-video" passes options to :app:sim.
+def simJavaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+def simControlPort = (project.findProperty('simControlPort') ?: '2225').toString()
+
+tasks.register('sim', JavaExec) {
+    group = 'simulation'
+    description = 'Runs the aircraft-in-the-loop simulator on 127.0.0.1'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.quadrofleet.sim.AircraftSimulator'
+    javaLauncher = simJavaLauncher
+    standardInput = System.in
+    args '--lines', '--control-port', simControlPort
+    if (project.hasProperty('simArgs')) {
+        args project.property('simArgs').toString().trim().split('\\s+')
+    }
+}
+
+tasks.register('runLoopback', JavaExec) {
+    group = 'simulation'
+    description = 'Runs the unmodified station with control redirected to the local simulator'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.quadrofleet.sim.LoopbackStation'
+    javaLauncher = simJavaLauncher
+    systemProperty 'quadrofleet.sim.controlPort', simControlPort
+}
+
+tasks.register('simLauncher') {
+    group = 'simulation'
+    description = 'Writes app/build/sim/run-sim.bat, which runs the simulator directly in a console'
+    def runtimeCp = sourceSets.main.runtimeClasspath
+    def outDir = layout.buildDirectory.dir('sim')
+    inputs.files(runtimeCp)
+    inputs.property('controlPort', simControlPort)
+    outputs.dir(outDir)
+    doLast {
+        def dir = outDir.get().asFile
+        dir.mkdirs()
+        // Java @argfile keeps the long Gradle-cache classpath off the cmd.exe command line.
+        def cp = runtimeCp.files.collect { it.absolutePath.replace('\\', '/') }.join(File.pathSeparator)
+        def argsFile = new File(dir, 'sim.args')
+        argsFile.text = "-cp \"${cp}\"\n"
+        def java = simJavaLauncher.get().executablePath.asFile.absolutePath
+        new File(dir, 'run-sim.bat').text = "@echo off\r\n\"${java}\" @\"${argsFile.absolutePath}\" " +
+                "com.quadrofleet.sim.AircraftSimulator --control-port ${simControlPort} %*\r\n"
+    }
+}

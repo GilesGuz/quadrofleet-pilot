@@ -1,0 +1,124 @@
+package com.quadrofleet.sim;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Simulated cellular impairments: timed blackouts (tower handoff), random loss and random delay.
+ * Loss and jitter apply to outbound video and telemetry. Blackouts can also drop inbound control.
+ */
+final class LinkImpairment implements AutoCloseable {
+
+    enum Channel { VIDEO, TELEMETRY, CONTROL }
+
+    private final Map<Channel, AtomicLong> blackoutUntilMs = new EnumMap<>(Channel.class);
+    private final Map<Channel, AtomicLong> sent = new EnumMap<>(Channel.class);
+    private final Map<Channel, AtomicLong> dropped = new EnumMap<>(Channel.class);
+    private final ScheduledExecutorService delayer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "sim-jitter");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private volatile int lossPercent = 0;
+    private volatile int jitterMs = 0;
+
+    LinkImpairment() {
+        for (Channel c : Channel.values()) {
+            blackoutUntilMs.put(c, new AtomicLong());
+            sent.put(c, new AtomicLong());
+            dropped.put(c, new AtomicLong());
+        }
+    }
+
+    void blackout(long durationMs, Channel... channels) {
+        long until = System.currentTimeMillis() + durationMs;
+        for (Channel c : channels) {
+            blackoutUntilMs.get(c).set(until);
+        }
+    }
+
+    boolean isBlackedOut(Channel c) {
+        return System.currentTimeMillis() < blackoutUntilMs.get(c).get();
+    }
+
+    long blackoutRemainingMs(Channel c) {
+        return Math.max(0, blackoutUntilMs.get(c).get() - System.currentTimeMillis());
+    }
+
+    void setLossPercent(int pct) {
+        lossPercent = Math.max(0, Math.min(100, pct));
+    }
+
+    void setJitterMs(int ms) {
+        jitterMs = Math.max(0, Math.min(5000, ms));
+    }
+
+    int lossPercent() {
+        return lossPercent;
+    }
+
+    int jitterMs() {
+        return jitterMs;
+    }
+
+    long sent(Channel c) {
+        return sent.get(c).get();
+    }
+
+    long dropped(Channel c) {
+        return dropped.get(c).get();
+    }
+
+    /** Counts an inbound packet that was dropped (control blackout). */
+    void countDrop(Channel c) {
+        dropped.get(c).incrementAndGet();
+    }
+
+    /**
+     * Sends one datagram through the impairment model. Blackout and loss drop it; jitter delays it by a
+     * random 0..jitterMs, which can reorder packets the way a congested cellular link does.
+     */
+    void send(Channel c, DatagramSocket socket, byte[] data, int length, InetSocketAddress dest) {
+        if (isBlackedOut(c)) {
+            dropped.get(c).incrementAndGet();
+            return;
+        }
+        ThreadLocalRandom rnd = ThreadLocalRandom.current();
+        int loss = lossPercent;
+        if (loss > 0 && rnd.nextInt(100) < loss) {
+            dropped.get(c).incrementAndGet();
+            return;
+        }
+        int jitter = jitterMs;
+        if (jitter <= 0) {
+            transmit(c, socket, data, length, dest);
+            return;
+        }
+        byte[] copy = java.util.Arrays.copyOf(data, length);
+        delayer.schedule(() -> transmit(c, socket, copy, copy.length, dest),
+                rnd.nextInt(jitter + 1), TimeUnit.MILLISECONDS);
+    }
+
+    private void transmit(Channel c, DatagramSocket socket, byte[] data, int length, InetSocketAddress dest) {
+        try {
+            socket.send(new DatagramPacket(data, length, dest));
+            sent.get(c).incrementAndGet();
+        } catch (Exception e) {
+            dropped.get(c).incrementAndGet();
+        }
+    }
+
+    @Override
+    public void close() {
+        delayer.shutdownNow();
+    }
+}
