@@ -22,15 +22,32 @@ fi
 
 if [ ! -d "$SRC/.git" ]; then
     echo "Downloading Betaflight $VERSION source..."
-    git clone --depth 1 --branch "$VERSION" https://github.com/betaflight/betaflight.git "$SRC"
+    git -c advice.detachedHead=false clone --depth 1 --branch "$VERSION" https://github.com/betaflight/betaflight.git "$SRC"
 fi
 
+# Fetch Betaflight's helper modules one at a time. The build would fetch them in parallel, and parallel
+# "git submodule update" runs can collide on .git/config ("could not lock config file").
+rm -f "$SRC/.git/config.lock"
+git -C "$SRC" config -f .gitmodules --get-regexp '^submodule\..*\.path$' | while read -r key path; do
+    name=${key#submodule.}
+    name=${name%.path}
+    [ "$(git -C "$SRC" config -f .gitmodules --get "submodule.$name.update" || true)" = "none" ] && continue
+    [ -e "$SRC/$path/.git" ] && continue
+    echo "Fetching $path..."
+    git -C "$SRC" submodule update --init -- "$path" > /dev/null 2>&1 \
+        || { rm -f "$SRC/.git/config.lock"; git -C "$SRC" submodule update --init -- "$path"; }
+done
+
 echo "Building (takes under a minute)..."
-make -C "$SRC" TARGET=SITL -j"$(nproc)" > "$SRC/sitl-build.log" 2>&1 || {
-    echo "Build failed. Last lines of $SRC/sitl-build.log:"
-    tail -20 "$SRC/sitl-build.log"
-    exit 1
-}
+if ! make -C "$SRC" TARGET=SITL -j"$(nproc)" > "$SRC/sitl-build.log" 2>&1; then
+    echo "First build attempt failed; trying again one step at a time..."
+    rm -f "$SRC/.git/config.lock"
+    make -C "$SRC" TARGET=SITL -j1 > "$SRC/sitl-build.log" 2>&1 || {
+        echo "Build failed. Last lines of $SRC/sitl-build.log:"
+        tail -20 "$SRC/sitl-build.log"
+        exit 1
+    }
+fi
 EXE=$(ls -t "$SRC"/obj/betaflight_*_SITL 2>/dev/null | head -1)
 if [ -z "$EXE" ]; then
     echo "Build finished but no betaflight_*_SITL program was found in $SRC/obj"
