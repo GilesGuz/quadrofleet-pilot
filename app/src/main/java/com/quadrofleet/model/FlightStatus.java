@@ -18,6 +18,8 @@ public class FlightStatus {
 
     private volatile String rawFlightMode;    // the mode text as the FC sent it (type byte removed)
 
+    private volatile boolean armStateUnreported; // the last mode text (failsafe) did not say whether armed
+
     private volatile long lastTelemetryNanos; // System.nanoTime() of the last decoded telemetry frame, 0 = none
 
     /** After this long without any telemetry frame the OSD reports telemetry as lost. */
@@ -85,6 +87,7 @@ public class FlightStatus {
         armState = ArmState.UNKNOWN;
         lastModeNanos = 0;
         rawFlightMode = null;
+        armStateUnreported = false;
         lastTelemetryNanos = 0;
         setAngleMode(false);
         setAltHoldMode(false);
@@ -140,19 +143,24 @@ public class FlightStatus {
     }
 
     /**
-     * Records a flight-mode frame. {@code state} null (failsafe) keeps the previous state.
+     * Records a flight-mode frame. {@code state} null means the text does not say (failsafe): the state
+     * reads UNKNOWN, and the last reported state is kept for display.
      */
     public void updateFlightMode(String raw, String display, ArmState state) {
         this.rawFlightMode = raw;
         this.flightMode = display;
         if (state != null) this.armState = state;
+        this.armStateUnreported = state == null;
         this.lastModeNanos = System.nanoTime();
     }
 
-    /** The armed state, or UNKNOWN when no flight-mode frame arrived in the last {@link #MODE_STALE_MS}. */
+    /**
+     * The armed state, or UNKNOWN when no flight-mode frame arrived in the last {@link #MODE_STALE_MS} or
+     * the last one did not say (Betaflight's "!FS!" is sent whether or not it is still armed).
+     */
     public ArmState getArmState() {
         long age = getFlightModeAgeMs();
-        return age < 0 || age > MODE_STALE_MS ? ArmState.UNKNOWN : armState;
+        return age < 0 || age > MODE_STALE_MS || armStateUnreported ? ArmState.UNKNOWN : armState;
     }
 
     /** The last state the telemetry reported, however old. */

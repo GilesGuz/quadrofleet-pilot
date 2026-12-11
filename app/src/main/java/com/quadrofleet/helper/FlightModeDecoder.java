@@ -9,8 +9,9 @@ import java.util.Locale;
  *
  * <p>Betaflight (telemetry/crsf.c) sends the mode, then one character when it is not armed and not in
  * failsafe: {@code *} ready to arm, {@code !} arming blocked, {@code ?} ready but GPS Rescue not
- * available. No suffix means armed. {@code !FS!} carries no suffix whether armed or not, so the last known
- * state is kept. INAV sends {@code OK} or {@code WAIT} when disarmed and {@code !ERR} when arming is blocked.
+ * available. No suffix means armed. {@code !FS!} carries no suffix whether armed or not, so it gives no
+ * state (null): the station shows the armed state as unknown, with the last known one. INAV sends
+ * {@code OK} or {@code WAIT} when disarmed and {@code !ERR} when arming is blocked.
  *
  * <p>jcrsf 0.0.2's {@code FlightModeFrame.getMode()} also returns the frame-type byte (0x21, '!') in front
  * of the text, so "ANGL*" arrives as "!ANGL*". That byte is removed here.

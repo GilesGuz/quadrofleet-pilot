@@ -100,7 +100,7 @@ public class OSDService {
         FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
         String mode = status.getFlightMode();
         if (mode == null) return "WAITING...";
-        return status.getArmState() == FlightStatus.ArmState.UNKNOWN ? mode + " (old)" : mode;
+        return status.getFlightModeAgeMs() > FlightStatus.MODE_STALE_MS ? mode + " (old)" : mode;
     }
 
     private static final String AGE_STYLE = "-fx-font-weight: bold; -fx-font-size: 14px; "
