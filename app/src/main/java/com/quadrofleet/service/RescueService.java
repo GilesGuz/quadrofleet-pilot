@@ -39,7 +39,8 @@ public final class RescueService {
     private final int armCh, holdCh, holdUs, altHoldUs, rthCh, rthUs, throttleUs;
     private static final java.util.Set<String> HAND_FLOWN =
             java.util.Set.of("ANGLE", "ACRO", "HORIZON", "MANUAL", "ANGLE HOLD", "PASSTHRU");
-    private volatile boolean altHoldFallback;            // nav modes refused (no heading yet): ALT HOLD instead
+    private volatile boolean altHoldFallback;
+    private volatile long disarmedSinceNs;            // nav modes refused (no heading yet): ALT HOLD instead
 
     private volatile Request request = Request.NONE;
     private volatile String reason = "";
@@ -105,7 +106,7 @@ public final class RescueService {
      */
     public synchronized String takeControl() {
         if (request == Request.NONE) return null;
-        if (!GamepadService.controllerLive()) return refuse("no live controller: plug it in and move a stick first");
+        if (!GamepadService.controllerLive()) return refuse("no controller connected");
         FlightStatus.ArmState arm = aircraftArmState();
         double armSwitch = liveChannel(armCh);
         if (arm != FlightStatus.ArmState.DISARMED && arm != FlightStatus.ArmState.ARMING_BLOCKED && armSwitch < 0.5) {
@@ -195,8 +196,27 @@ public final class RescueService {
      * barometer. RTH stays requested.
      */
     public void observeAircraft() {
-        if (request == Request.NONE || altHoldFallback || activeForMs() < 700 || !aircraftArmed()) return;
+        if (request == Request.NONE) return;
         FlightStatus s = FlightConfigService.getInstance().getFlightStatus();
+        // Nothing left to rescue: the aircraft reports it is disarmed (landed, or never armed) and a controller is
+        // there. Hand back, so the pilot isn't stuck behind an all-low rescue frame. INAV won't re-arm until the
+        // ARM switch goes off and on again.
+        FlightStatus.ArmState now = s.getArmState();
+        boolean disarmed = now == FlightStatus.ArmState.DISARMED || now == FlightStatus.ArmState.ARMING_BLOCKED;
+        if (disarmed && GamepadService.controllerLive()) {
+            if (disarmedSinceNs == 0) disarmedSinceNs = System.nanoTime();
+            if (System.nanoTime() - disarmedSinceNs > 2_000_000_000L) {
+                request = Request.NONE;
+                reason = "";
+                altHoldFallback = false;
+                disarmedSinceNs = 0;
+                message("aircraft disarmed: control back to the controller");
+                return;
+            }
+        } else {
+            disarmedSinceNs = 0;
+        }
+        if (altHoldFallback || activeForMs() < 700 || !aircraftArmed()) return;
         String mode = s.getFlightMode();
         long age = s.getFlightModeAgeMs();
         if (mode != null && age >= 0 && age < FlightStatus.MODE_STALE_MS && HAND_FLOWN.contains(mode)) {

@@ -32,12 +32,17 @@ public class GamepadService {
     private static volatile boolean connectedNow;
     private static volatile boolean everConnected;
     private static volatile long lastInputNs;            // last time a polled axis actually changed
+    private static volatile boolean polledLive;          // attached and read at least once since connect
     private final short[] lastPolled = new short[8];
     private boolean polledOnce;
 
-    /** A controller is plugged in, attached, and has moved since it was (re)connected. */
+    /**
+     * A controller is plugged in, attached and has been read since it was (re)connected. Its positions are
+     * read straight from the device (SDL keeps the value of each axis from the first report), so an
+     * untouched controller is live: its switches and sticks are known.
+     */
     public static boolean controllerLive() {
-        return connectedNow && lastInputNs != 0;
+        return connectedNow && polledLive;
     }
 
     public static boolean controllerConnected() {
@@ -54,6 +59,7 @@ public class GamepadService {
         if (c) everConnected = true;
         lastInputNs = 0;
         polledOnce = false;
+        polledLive = false;
     }
 
     public GamepadService() {
@@ -184,6 +190,7 @@ public class GamepadService {
             }
         }
         polledOnce = true;
+        polledLive = true;
     }
 
     private void updateAxis(int axis, short value) {

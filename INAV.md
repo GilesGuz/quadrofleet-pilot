@@ -31,16 +31,20 @@ would use later.
 
 ## Every time
 
-> **After a `git pull`, start one program and let it finish building before starting the other.** The
-> simulator and the station build the same code into the same folder; two builds at once trip over each
-> other ("cannot find symbol FlightConfigService" and ~100 more errors). Once built, the order doesn't matter.
+> **Start order: SITL, then the station (CONNECT), then the simulator.** The simulated SSC30KQ behaves like
+> the real one: with no station sending, after 5 s it writes its built-in frame (AUX1 + AUX4 high, throttle
+> 1500), which arms the 2.5" through its AUX4 arming override and climbs. The real quad would do the same
+> if powered with no station running. Starting the station first also avoids the other trap: after a
+> `git pull` both programs rebuild the same code, and two builds at once fail with "cannot find symbol
+> FlightConfigService" and ~100 more errors. Let the station's window open before starting the simulator.
 
 1. **Start INAV SITL** from the INAV Configurator's **SITL** tab, with **no simulator selected** (not X-Plane,
    not RealFlight) and no serial receiver. Start it, but you don't need to connect the Configurator.
    If you'd rather run it by hand, the Windows program is in the Configurator's folder under
    `resources\sitl\windows\`; start it with no options. Its console should say
    `[SIM] No interface specified. Configurator only.`
-2. **Start the simulator:** double-click `run-sim-inav.bat` (or run it from a console; it accepts the usual
+2. **Start the station** as usual (`gradlew.bat :app:runLoopback`) and CONNECT with drone IP `127.0.0.1`.
+3. **Start the simulator:** double-click `run-sim-inav.bat` (or run it from a console; it accepts the usual
    simulator options such as `--no-video`). With `inav\my-inav-diff.txt` present, the first thing it does is
    load the diff into SITL (about 15 seconds; SITL restarts once):
    ```
@@ -52,7 +56,6 @@ would use later.
    INAV: 122 config lines applied, 4 rejected (see above); INAV saved and restarts
    INAV connected (127.0.0.1:5761, motors props out)
    ```
-3. **Start the station** as usual (`gradlew.bat :app:runLoopback`) and CONNECT with drone IP `127.0.0.1`.
 4. Fly. The status line shows INAV's mode (`WAIT`, `!ERR`, `OK`, `ANGL`, `AH`, ...) and, while disarmed,
    what INAV says is blocking arming, e.g. `ARM BLOCKED: (ARM_SWITCH THROTTLE)`. Press `i` + Enter for details
    (motor outputs, loop rate, where telemetry comes from).
