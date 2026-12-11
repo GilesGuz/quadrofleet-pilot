@@ -239,12 +239,13 @@ public class App extends Application {
                 .requestFromStation(com.quadrofleet.service.RescueService.Request.HOLD, "HOLD clicked"));
         take.setOnAction(e -> com.quadrofleet.service.RescueService.getInstance().takeControl());
         rescuePanel = new VBox(8, rth, hold, take);
-        rescuePanel.setAlignment(Pos.CENTER_RIGHT);
+        rescuePanel.setAlignment(Pos.CENTER_LEFT);
         rescuePanel.setPickOnBounds(false);
         rescuePanel.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
-        StackPane.setAlignment(rescuePanel, Pos.CENTER_RIGHT);
-        StackPane.setMargin(rescuePanel, new Insets(0, 20, 0, 0));
-        rescuePanel.setTranslateY(-70);
+        // left middle: the right side holds the battery/link text and DISCONNECT
+        StackPane.setAlignment(rescuePanel, Pos.CENTER_LEFT);
+        StackPane.setMargin(rescuePanel, new Insets(0, 0, 0, 20));
+        rescuePanel.setTranslateY(20);
     }
 
     private static Button rescueButton(String text, String colour) {
