@@ -1,0 +1,5 @@
+# CLI lines applied after my-inav-diff.txt in the simulator only (the real quad is not changed).
+# POSHOLD on AUX2 high: AUX2 low = ANGLE, middle = ALT HOLD, high = POSHOLD ("oh shit hold").
+# The SSC30KQ's stock link-loss frame sends AUX2 high, so it lands in POSHOLD too (once the quad has
+# flown 3 m/s since arming; before that INAV can't hold position and stays in ANGLE).
+aux 3 11 1 1700 2100
