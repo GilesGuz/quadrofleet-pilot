@@ -25,26 +25,18 @@ final class QuadPhysics implements AutoCloseable {
     static final int MOTOR_PORT = 9002;   // from Betaflight
 
     private static final double G = 9.80665;
-    private static final double MASS = 0.35;
-    private static final double THRUST_TO_WEIGHT = 8.0;   // hovers at ~35% motor output, like a real quad
-    private static final double MAX_THRUST = THRUST_TO_WEIGHT * MASS * G / 4;   // N per motor
-    private static final double ARM = 0.057;           // motor offset from centre on x and y, m
-    private static final double IXX = 0.0012, IYY = 0.0012, IZZ = 0.0018;
-    private static final double YAW_TORQUE_PER_N = 0.02;
-    private static final double MOTOR_TAU = 0.02;      // s, spin-up time constant
-    private static final double DRAG_LINEAR = 0.05;
-    private static final double DRAG_QUADRATIC = 0.012;
-    private static final double ROT_DAMPING = 0.0003;
-    private static final double YAW_DAMPING = 0.004;    // props resist yawing far more than rolling
     private static final double INFLOW_LOSS = 0.04;     // thrust lost per m/s of climb along the thrust axis
     private static final double DT = 0.001;
     private static final double CRASH_SPEED = 6.0;     // m/s into the ground
     private static final double GROUND_ELEVATION = 0.0;     // GPS altitude relative to takeoff; see BETAFLIGHT.md
     private static final double METRES_PER_DEG_LAT = 111_320.0;
 
-    // QUADX motor positions (x, y) in FRD and yaw torque sign per motor
-    private static final double[] MX = {-ARM, ARM, -ARM, ARM};
-    private static final double[] MY = {ARM, ARM, -ARM, -ARM};
+    // the airframe (see Airframe); QUADX motor positions (x, y) in FRD and yaw torque sign per motor
+    private final Airframe af;
+    private final double MASS, MAX_THRUST, IXX, IYY, IZZ, YAW_TORQUE_PER_N, MOTOR_TAU, DRAG_LINEAR, DRAG_QUADRATIC,
+            ROT_DAMPING, YAW_DAMPING, ROTOR_DRAG, CG_HEIGHT, VREF;
+    private final double[] MX, MY;
+    private volatile double windN, windE, gust;          // m/s; gust = random extra up to this much
     private static final double[] YAW_SIGN = {-1, 1, 1, -1};
     private volatile double yawTorqueSign = 1;          // -1 for props-out (reversed motor direction)
 
@@ -67,6 +59,8 @@ final class QuadPhysics implements AutoCloseable {
     private double wx, wy, wz;                          // body rates, rad/s
     private final double[] rpm = new double[4];         // 0..1
     private double simTime;
+    private double gustN, gustE;                         // current gust, m/s (random walk)
+    private final java.util.Random rnd = new java.util.Random(7);
     private double usedMah, amps, volts;
     private String event = "";
     private double[] lastAcc = {0, 0, -G};               // specific force from the last step, FRD
@@ -74,16 +68,34 @@ final class QuadPhysics implements AutoCloseable {
     private long eventNs;
 
     /** Linked to Betaflight SITL over its Gazebo UDP interface. */
-    QuadPhysics(String bfHost, double lat, double lon, int cells, int capacityMah) throws SocketException {
-        this(lat, lon, cells, capacityMah, true, bfHost);
+    QuadPhysics(String bfHost, double lat, double lon, int cells, int capacityMah, Airframe af) throws SocketException {
+        this(lat, lon, cells, capacityMah, true, bfHost, af);
     }
 
     /** No network link: motor commands come from {@link #setMotorCommands}, sensors from {@link #sensors()}. */
-    QuadPhysics(double lat, double lon, int cells, int capacityMah) throws SocketException {
-        this(lat, lon, cells, capacityMah, false, null);
+    QuadPhysics(double lat, double lon, int cells, int capacityMah, Airframe af) throws SocketException {
+        this(lat, lon, cells, capacityMah, false, null, af);
     }
 
-    private QuadPhysics(double lat, double lon, int cells, int capacityMah, boolean udp, String bfHost) throws SocketException {
+    private QuadPhysics(double lat, double lon, int cells, int capacityMah, boolean udp, String bfHost, Airframe af)
+            throws SocketException {
+        this.af = af;
+        MASS = af.mass();
+        MAX_THRUST = af.maxThrustPerMotor();
+        IXX = af.ixx();
+        IYY = af.iyy();
+        IZZ = af.izz();
+        YAW_TORQUE_PER_N = af.yawTorquePerN();
+        MOTOR_TAU = af.motorTau();
+        DRAG_LINEAR = af.dragLinear();
+        DRAG_QUADRATIC = af.dragQuadratic();
+        ROT_DAMPING = af.rotDamping();
+        YAW_DAMPING = af.yawDamping();
+        ROTOR_DRAG = af.rotorDrag();
+        CG_HEIGHT = af.cgAboveProps();
+        VREF = af.vrefPerCell() * Math.max(1, cells);
+        MX = new double[]{-af.arm(), af.arm(), -af.arm(), af.arm()};
+        MY = new double[]{af.arm(), af.arm(), -af.arm(), -af.arm()};
         this.lat0 = lat;
         this.lon0 = lon;
         this.cells = Math.max(1, cells);
@@ -155,6 +167,25 @@ final class QuadPhysics implements AutoCloseable {
     }
 
     /** Puts the quad back on the pad, level, motors stopped. */
+    Airframe airframe() {
+        return af;
+    }
+
+    /** Steady wind blowing FROM fromDeg (0 = from the north) plus random gusts of up to about gust m/s. */
+    void setWind(double speed, double fromDeg, double gust) {
+        windN = -speed * Math.cos(Math.toRadians(fromDeg));
+        windE = -speed * Math.sin(Math.toRadians(fromDeg));
+        this.gust = Math.max(0, gust);
+    }
+
+    String windText() {
+        double s = Math.hypot(windN, windE);
+        if (s < 0.05 && gust == 0) return "calm";
+        double from = (Math.toDegrees(Math.atan2(-windE, -windN)) + 360) % 360;
+        return String.format(java.util.Locale.ROOT, "%.1f m/s from %03.0f deg%s", s, from,
+                gust > 0 ? String.format(java.util.Locale.ROOT, ", gusts +%.1f", gust) : "");
+    }
+
     synchronized void reset() {
         q[0] = 1;
         q[1] = q[2] = q[3] = 0;
@@ -240,14 +271,29 @@ final class QuadPhysics implements AutoCloseable {
         // climbing along the thrust axis lowers the props' angle of attack: thrust falls (and rises in descent)
         double axialClimb = -(r0[0][2] * vN + r0[1][2] * vE + r0[2][2] * vD);
         double inflow = Math.max(0.5, Math.min(1.3, 1 - INFLOW_LOSS * axialClimb));
+        double vScale = af.voltageScaling() ? Math.pow(Math.max(0, volts) / VREF, 2) : 1;
+        double rpmExp = af.thrustExp() / 2;               // rpm^2 = cmd^thrustExp
         for (int i = 0; i < 4; i++) {
             double c = Math.max(0, Math.min(1, command[i]));
-            rpm[i] += (c - rpm[i]) * k;
-            double t = MAX_THRUST * rpm[i] * rpm[i] * inflow;
+            rpm[i] += (Math.pow(c, rpmExp) - rpm[i]) * k;
+            double t = MAX_THRUST * rpm[i] * rpm[i] * inflow * vScale;
             totalThrust += t;
             tx += -MY[i] * t;          // r x F with F = (0, 0, -t)
             ty += MX[i] * t;
             tz += yawTorqueSign * YAW_SIGN[i] * YAW_TORQUE_PER_N * t;
+        }
+
+        // Props moving sideways through the air make drag at the prop plane. Below a high centre of gravity
+        // (top heavy) that also tips the quad: forward flight pushes the nose down, braking pitches it up.
+        double airN = vN - windN - gustN, airE = vE - windE - gustE, airD = vD;
+        double rotorFx = 0, rotorFy = 0;
+        if (ROTOR_DRAG > 0) {
+            double bx = r0[0][0] * airN + r0[1][0] * airE + r0[2][0] * airD;   // body-frame airflow
+            double by = r0[0][1] * airN + r0[1][1] * airE + r0[2][1] * airD;
+            rotorFx = -ROTOR_DRAG * bx;
+            rotorFy = -ROTOR_DRAG * by;
+            tx += -CG_HEIGHT * rotorFy;                  // r = (0, 0, +h) (props below the CG, FRD), r x F
+            ty += CG_HEIGHT * rotorFx;
         }
 
         // rotational dynamics (Euler's equations, diagonal inertia)
@@ -262,11 +308,14 @@ final class QuadPhysics implements AutoCloseable {
         // translational dynamics in NED
         double[][] r = rotation();
         double fN = -r[0][2] * totalThrust, fE = -r[1][2] * totalThrust, fD = -r[2][2] * totalThrust + MASS * G;
-        double speed = Math.sqrt(vN * vN + vE * vE + vD * vD);
+        double speed = Math.sqrt(airN * airN + airE * airE + airD * airD);
         double drag = DRAG_LINEAR + DRAG_QUADRATIC * speed;
-        fN -= drag * vN;
-        fE -= drag * vE;
-        fD -= drag * vD;
+        fN -= drag * airN;
+        fE -= drag * airE;
+        fD -= drag * airD;
+        fN += r[0][0] * rotorFx + r[0][1] * rotorFy;     // prop drag, body -> NED
+        fE += r[1][0] * rotorFx + r[1][1] * rotorFy;
+        fD += r[2][0] * rotorFx + r[2][1] * rotorFy;
         double oldN = vN, oldE = vE, oldD = vD;
         vN += fN / MASS * DT;
         vE += fE / MASS * DT;
@@ -294,6 +343,13 @@ final class QuadPhysics implements AutoCloseable {
         }
 
         simTime += DT;
+        if (gust > 0) {                                  // gusts: a slow random walk, up to about 'gust' m/s
+            double s = gust * Math.sqrt(DT) * 0.8;
+            gustN += -gustN * DT * 0.5 + rnd.nextGaussian() * s;
+            gustE += -gustE * DT * 0.5 + rnd.nextGaussian() * s;
+        } else {
+            gustN = gustE = 0;
+        }
         if (log != null && Math.round(simTime * 1000) % 10 == 0) {
             double w = q[0], x = q[1], y = q[2], z = q[3];
             log.printf(java.util.Locale.ROOT, "%.3f,%.2f,%.2f,%.1f,%.2f,%.1f,%.1f,%.1f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f%n", simTime,
@@ -302,12 +358,14 @@ final class QuadPhysics implements AutoCloseable {
                     Math.toDegrees(Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), -pD,
                     Math.toDegrees(wx), Math.toDegrees(wy), Math.toDegrees(wz), command[0], command[1], command[2], command[3], pN, pE);
         }
-        double load = 0;
-        for (double v : rpm) load += Math.pow(v, 1.5) / 4;
-        amps = 0.5 + 40 * load;                          // about 8 A in a hover, 40 A flat out
+        double hoverTf = Math.pow(af.hoverCmd(), af.thrustExp()), load = 0;
+        for (double v : rpm) load += Math.pow(v * v / hoverTf, af.currentExp()) / 4;   // thrust relative to hover
+        amps = af.idleAmps() + af.hoverMotorAmps() * load;
         usedMah += amps * DT / 3.6;
-        double fraction = Math.min(1, usedMah / capacityMah);
-        volts = cells * (4.2 - 0.9 * fraction) - amps * 0.012 * cells;
+        double fraction = Math.min(1.2, usedMah / capacityMah);
+        // resting voltage: 4.2 V full, about 3.7 V at 80% used, falls off quickly after that
+        double rest = fraction < 0.85 ? 4.2 - 0.6 * fraction : 3.69 - 3.0 * (fraction - 0.85);
+        volts = Math.max(0, cells * Math.max(2.5, rest) - amps * af.ohmsPerCell() * cells);
 
         // accelerometer: specific force = R^T (a - g), from the velocity change actually applied
         double aN = (vN - oldN) / DT, aE = (vE - oldE) / DT, aD = (vD - oldD) / DT - G;

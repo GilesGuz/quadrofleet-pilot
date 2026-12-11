@@ -40,6 +40,7 @@ public final class AircraftSimulator {
               bridge masina|stop|hold   what the drone's bridge does when control stops: masina = the real
                        camera firmware (built-in frames, never stops), stop = FC sees the loss, hold = repeat last
               bridge reset  camera reboot                  clock +/-<s>  step the drone's clock (as NTP does)
+              wind <m/s> [from deg] [gusts]   Betaflight/INAV: wind (e.g. wind 6 270 3), wind off
               frame    show the camera's built-in link-loss frames; frame stab|fs|both <ch>=<us> ... to try
                        other values (e.g. frame stab aux2=1500), frame default to go back
               reset    Betaflight/INAV: put the quad back on the pad
@@ -112,6 +113,7 @@ public final class AircraftSimulator {
             System.out.printf(Locale.ROOT, "INAV SITL at %s: sensors/motors <- MSP simulator tcp %d, CRSF RC and "
                     + "telemetry <-> tcp %d (INAV UART3); INAV Configurator can use tcp 5760%n", cfg.inavHost,
                     InavAircraft.MSP_PORT, InavAircraft.RX_PORT);
+            System.out.println("Airframe: " + inav.physics().airframe().summary());
         } else if (cfg.betaflight) {
             BetaflightAircraft betaflight;
             try {
@@ -275,6 +277,20 @@ public final class AircraftSimulator {
                     String v = require(arg, "clock +<seconds> | clock -<seconds>");
                     return bridge.stepClock(Long.parseLong(v.startsWith("+") ? v.substring(1) : v));
                 }
+                case "wind" -> {
+                    if (sitl == null) return "wind only applies with --betaflight or --inav";
+                    // wind <m/s> [from-deg] [gust m/s]   |   wind off
+                    String[] w = cmd.trim().split("\\s+");
+                    if (w.length < 2) return "wind: " + sitl.physics().windText()
+                            + "   (wind <m/s> [from deg, 0 = north] [gusts m/s], wind off)";
+                    if (w[1].equals("off") || w[1].equals("0")) {
+                        sitl.physics().setWind(0, 0, 0);
+                    } else {
+                        sitl.physics().setWind(Double.parseDouble(w[1]), w.length > 2 ? Double.parseDouble(w[2]) : 270,
+                                w.length > 3 ? Double.parseDouble(w[3]) : 0);
+                    }
+                    return "wind: " + sitl.physics().windText();
+                }
                 case "reset" -> {
                     if (sitl == null) return "reset only applies with --betaflight or --inav";
                     sitl.reset();
@@ -330,7 +346,8 @@ public final class AircraftSimulator {
                 m.remainingPct(), impairment.delayMs(), SignalConditions.fmtLoss(impairment.lossPercent()),
                 impairment.jitterMs(), impairment.reorder() ? " (reordering)" : " (in order)",
                 signal.status() == null ? "" : ", " + signal.status(),
-                "\n" + bridge.details() + (sitl == null ? "" : "\n" + sitl.details()));
+                "\n" + bridge.details() + (sitl == null ? "" : "\n" + sitl.details()
+                        + "\nairframe  " + sitl.physics().airframe().summary() + "\nwind      " + sitl.physics().windText()));
     }
 
     private void printStatus() {

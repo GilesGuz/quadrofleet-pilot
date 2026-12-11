@@ -11,4 +11,7 @@ interface SitlAircraft extends Aircraft {
 
     /** Short note about something the physics just did (crash, ground contact), or "". */
     String recentEvent();
+
+    /** The physics being flown (airframe, wind). */
+    QuadPhysics physics();
 }

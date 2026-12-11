@@ -27,7 +27,7 @@ final class BetaflightAircraft implements SitlAircraft {
     private volatile long rcSent;
 
     BetaflightAircraft(SimConfig cfg) throws SocketException {
-        physics = new QuadPhysics(cfg.bfHost, cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah);
+        physics = new QuadPhysics(cfg.bfHost, cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah, cfg.airframe(Airframe.GENERIC));
         msp = new MspClient(cfg.bfHost, cfg.bfMspPort);
         rcSocket = new DatagramSocket();
         rcDest = new InetSocketAddress(cfg.bfHost, RC_PORT);
@@ -132,5 +132,10 @@ final class BetaflightAircraft implements SitlAircraft {
         msp.close();
         physics.close();
         rcSocket.close();
+    }
+
+    @Override
+    public QuadPhysics physics() {
+        return physics;
     }
 }

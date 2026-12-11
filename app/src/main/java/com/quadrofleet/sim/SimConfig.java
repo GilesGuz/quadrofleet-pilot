@@ -37,7 +37,10 @@ final class SimConfig {
 
     boolean inav = false;         // fly INAV SITL through its MSP simulator interface
     String inavHost = "127.0.0.1";
-    String inavDiff = null;       // the quad's INAV "diff all", applied to SITL at connect (see InavConfig)
+    String inavDiff = null;
+    String airframeName = null;   // --airframe; default per mode (generic for Betaflight, micro25 for INAV)
+    double massKg = 0;            // --mass, overrides the airframe's (hover throttle kept)
+    int hoverUs = 0;              // --hover, the throttle (us) the quad hovers at       // the quad's INAV "diff all", applied to SITL at connect (see InavConfig)
 
     static SimConfig parse(String[] args) {
         SimConfig c = new SimConfig();
@@ -73,6 +76,13 @@ final class SimConfig {
                 }
                 case "--bf-msp-port" -> c.bfMspPort = intArg(args, ++i, a);
                 case "--inav" -> c.inav = true;
+                case "--airframe" -> c.airframeName = next(args, ++i, a);
+                case "--mass" -> {
+                    String v = next(args, ++i, a);
+                    double m = Double.parseDouble(v.toLowerCase(java.util.Locale.ROOT).replace("g", "").replace("k", ""));
+                    c.massKg = m > 10 ? m / 1000 : m;        // grams or kg
+                }
+                case "--hover" -> c.hoverUs = intArg(args, ++i, a);
                 case "--inav-host" -> {
                     c.inav = true;
                     c.inavHost = next(args, ++i, a);
@@ -130,6 +140,11 @@ final class SimConfig {
                                           simulator interface on tcp 5761, CRSF RC and telemetry on tcp 5762;
                                           default battery 3S 650 mAh
                   --inav-host <host>      where INAV SITL runs (default 127.0.0.1; implies --inav)
+                  --airframe <name>       physics: micro25 (the 2.5", default with --inav) or generic (350 g,
+                                          default with --betaflight)
+                  --mass <g>              all-up weight, e.g. --mass 268 (thrust is re-calibrated so the quad
+                                          still hovers at its hover throttle)
+                  --hover <us>            throttle the real quad hovers at (micro25: 1310)
                   --inav-diff <file>      the quad's INAV "diff all": applied to SITL at connect (sensor chips
                                           and serial ports adapted, everything else as is); INAV restarts
                 """);
@@ -149,5 +164,13 @@ final class SimConfig {
 
     private static int intArg(String[] args, int i, String opt) {
         return Integer.parseInt(next(args, i, opt));
+    }
+
+    /** The airframe to fly: --airframe (or the mode's default), with --mass and --hover applied. */
+    Airframe airframe(Airframe modeDefault) {
+        Airframe a = airframeName == null ? modeDefault : Airframe.byName(airframeName);
+        if (massKg > 0) a = a.withMass(massKg);
+        if (hoverUs > 0) a = a.withHoverCmd(Math.max(0.05, Math.min(0.9, (hoverUs - 1000) / 1000.0)));
+        return a;
     }
 }

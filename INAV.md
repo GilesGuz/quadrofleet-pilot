@@ -80,6 +80,21 @@ To try a change in the sim without editing the diff, put CLI lines in `inav\my-e
 applied after the diff, and the startup message says how many. The diff is reloaded on every start, so
 changes made in the Configurator connected to SITL last only until the next simulator start.
 
+## The airframe
+
+INAV mode flies a model of the 2.5" (`--airframe micro25`): 1404 4600KV, Gemfan 3016 3" tri-blades, 3S 650 mAh
+on top of a tall tower (top heavy), about 275 g. Thrust is calibrated so it **hovers at 1310** (measured on the
+real quad; it is also its `nav_mc_hover_thr`) at a mid-charge pack; a full pack hovers a little lower, an empty
+one higher, as on the real quad. That works out to about 5.8:1 thrust to weight. Hover draws about 5 A, so a
+pack lasts roughly 6 minutes of hovering. Props moving through the air make drag at the prop plane, below the
+raised centre of gravity, so it noses down a little in forward flight and up when braking.
+
+Once the quad has been weighed: `run-sim-inav.bat --mass 268` (grams). Thrust is re-calibrated so it still
+hovers at 1310; `--hover 1330` changes that. `--airframe generic` flies the old generic 350 g quad.
+
+**Wind:** `wind 6 270 3` = 6 m/s from the west with gusts up to about 3 m/s more; `wind off`. Good for POSHOLD
+and RTH tests.
+
 ## Known differences from the real quad
 
 - **Telemetry to the station is made by the simulator**, from what INAV reports over MSP. Stock INAV SITL is
@@ -88,6 +103,10 @@ changes made in the Configurator connected to SITL last only until the next simu
   telemetry (a SITL built with it, or mode 2 with a real FC), the simulator forwards INAV's frames instead.
 - **"WAIT"** stands in for INAV's "GPS fix + home set" check using the GPS fix only (home isn't reported over
   MSP; INAV sets home as soon as it has a fix while disarmed).
-- **Physics:** a generic 350 g quad, not tuned to the 2.5" yet. Hover is around 35% motor output, so
-  `nav_mc_hover_thr` and ALT HOLD behaviour are close but not the real airframe's.
+- **Physics:** the 2.5" model above uses estimated weight, thrust curve, inertia and drag; hover throttle,
+  battery and top-heaviness are close, fine handling and tuning are not (no prop wash, vibration or gyro noise).
+  Use a blackbox log from the real quad for tuning questions.
+- **Sensor rate:** INAV gets sensor data 500 times a second over the simulator link (a real FC reads its gyro
+  thousands of times a second). At 250 a second the light 2.5" model wobbled at about 4.6 Hz after hard manoeuvres;
+  at 500 it does not.
 - **No compass** is simulated (the 2.5" has none, so this doesn't matter for it).

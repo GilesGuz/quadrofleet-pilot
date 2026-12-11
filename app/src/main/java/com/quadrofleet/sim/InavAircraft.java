@@ -53,7 +53,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private static final int HITL_ENABLE = 1, HITL_SIMULATE_BATTERY = 1 << 1, HITL_MUTE_BEEPER = 1 << 2,
             HITL_HAS_NEW_GPS_DATA = 1 << 4, HITL_EXT_BATTERY_VOLTAGE = 1 << 5;
     private static final int GPS_FIX_3D = 2;
-    private static final long CYCLE_NS = 4_000_000;      // 250 Hz
+    private static final long CYCLE_NS = Math.max(1_000_000L,
+            (long) (1e9 / Integer.getInteger("sim.inavHz", 500)));   // sensor/motor exchange rate
     private static final long GPS_NS = 100_000_000;      // 10 Hz
 
     /** INAV 8 armingFlags bits that block arming (fc/runtime_config.h). */
@@ -102,7 +103,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private volatile List<String> pendingConfig;  // CLI lines applied over the MSP port at the next connect
 
     InavAircraft(SimConfig cfg, Consumer<String> say) throws SocketException {
-        this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah);
+        this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah, cfg.airframe(Airframe.MICRO25));
         this.host = cfg.inavHost;
         this.say = say;
         mspThread = new Thread(this::mspLoop, "sim-inav-msp");
@@ -653,6 +654,11 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 m[0], m[1], m[2], m[3],
                 armed ? "(armed)" : String.join(" ", armingFlagNames(armingFlags)),
                 physics.recentEvent().isEmpty() ? "" : "\n          " + physics.recentEvent());
+    }
+
+    @Override
+    public QuadPhysics physics() {
+        return physics;
     }
 
     @Override
