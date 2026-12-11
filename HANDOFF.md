@@ -97,6 +97,14 @@ channels. Test the buttons and an unplug on the bench with props off.
    through the code path, not clicked on Windows yet.
 9. "Try to break it" round in the sim: findings are appended below.
 
-## Break-test findings
+## Break-test findings (sim, Dec 11)
 
-(appended as they are found)
+| # | Test | Result | Status |
+|---|---|---|---|
+| B1 | Controller unplugged while hovering **before** flying 3 m/s | RTH and POS HOLD refused (no heading), INAV stayed in ANGLE, rescue throttle centre climbed 30 m -> 144 m | **Fixed** b235f18: falls back to ALT HOLD after 0.7 s; holds ~31 m |
+| B2 | Full unplug scenario re-run after B1 fix | RTH home, re-plug refusals, HOLD button, station restart: all unchanged | OK |
+| B3 | RTH into 8 m/s wind + 3 m/s gusts, 184 m out | Made it home at ~4 m/s ground speed, leaning 30-35 deg (at `nav_mc_bank_angle`), then hovered ~10 m downwind of home while descending | Marginal: a stronger wind would stall it. Consider `nav_mc_bank_angle` / `nav_auto_speed` / RTH distance limits for windy days (sim drag is estimated) |
+| B4 | Camera clock jumps back 1 h **before** a dropout | Stages fire normally | OK |
+| B5 | Camera clock jumps back 1 h **during** a dropout | Camera stays in its 250 ms stage for the rest of the dropout; the 5 s stage never comes | Harmless today; would block an RTH-on-5 s-frame design. Another reason for "camera goes silent" |
+| B6 | Camera's stock frames, dropout before 3 m/s with POS HOLD on AUX2 high | ANGLE + throttle 1500: climbs (15 -> 60 m in 8 s) | Open: the camera firmware change (go silent) fixes it |
+| B7 | INAV failsafe landing in the sim | Stayed armed at idle after touchdown | Unverified: probably the sim's touchdown vs INAV's landing detector |
