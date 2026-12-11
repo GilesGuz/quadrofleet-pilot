@@ -133,7 +133,9 @@ public class FrameReceiverService {
             GPSFrame gpsFrame = (GPSFrame) frame;
             FlightConfigService.getInstance().getFlightStatus().setLatitude(gpsFrame.getLatitude());
             FlightConfigService.getInstance().getFlightStatus().setLongitude(gpsFrame.getLongitude());
-            FlightConfigService.getInstance().getFlightStatus().setGroundSpeed(gpsFrame.getGroundSpeed());
+            // CRSF sends ground speed in km/h x 10 (Betaflight and INAV: groundSpeed[cm/s] * 36 / 100);
+            // jcrsf returns that raw value / 100, so m/s = jcrsf * 100 / 36.
+            FlightConfigService.getInstance().getFlightStatus().setGroundSpeed(gpsFrame.getGroundSpeed() * 100.0 / 36.0);
             FlightConfigService.getInstance().getFlightStatus().setAltitude(gpsFrame.getAltitude());
             FlightConfigService.getInstance().getFlightStatus().setSatellites(gpsFrame.getSatellites());
         }
