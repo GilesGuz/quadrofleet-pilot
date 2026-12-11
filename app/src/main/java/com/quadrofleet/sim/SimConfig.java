@@ -94,7 +94,7 @@ final class SimConfig {
         c.fps = Math.max(5, Math.min(60, c.fps));
         if (c.betaflight && c.inav) throw new IllegalArgumentException("--betaflight and --inav: pick one");
         if (c.inav && c.cells == 1 && !hasOption(args, "--cells")) {
-            c.cells = 2;
+            c.cells = 3;                 // the 2.5" quad flies a 3S 650 mAh pack
             c.capacityMah = hasOption(args, "--capacity") ? c.capacityMah : 650;
         }
         if (c.betaflight && c.cells == 1 && !hasOption(args, "--cells")) {
@@ -128,7 +128,7 @@ final class SimConfig {
                   --bf-msp-port <p>       SITL MSP port for status (default 5762 = UART2)
                   --inav                  fly INAV SITL (see INAV.md): sensors and motors over its MSP
                                           simulator interface on tcp 5761, CRSF RC and telemetry on tcp 5762;
-                                          default battery 2S 650 mAh
+                                          default battery 3S 650 mAh
                   --inav-host <host>      where INAV SITL runs (default 127.0.0.1; implies --inav)
                   --inav-diff <file>      the quad's INAV "diff all": applied to SITL at connect (sensor chips
                                           and serial ports adapted, everything else as is); INAV restarts
