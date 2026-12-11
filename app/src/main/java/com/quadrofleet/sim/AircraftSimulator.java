@@ -40,7 +40,7 @@ public final class AircraftSimulator {
               bridge masina|stop|hold   what the drone's bridge does when control stops: masina = the real
                        camera firmware (built-in frames, never stops), stop = FC sees the loss, hold = repeat last
               bridge reset  camera reboot                  clock +/-<s>  step the drone's clock (as NTP does)
-              reset    Betaflight only: put the quad back on the pad
+              reset    Betaflight/INAV: put the quad back on the pad
               s        poll the station's /health        r   reset stall/jitter counters
               u        toggle microseconds / raw CRSF    i   details (video, counters)
               ?        this help                         q   quit""";
@@ -48,7 +48,7 @@ public final class AircraftSimulator {
     private final SimConfig cfg;
     private final LinkImpairment impairment = new LinkImpairment();
     private Aircraft model;
-    private BetaflightAircraft betaflight;
+    private SitlAircraft sitl;
     private DroneBridge bridge;
     private ControlReceiver control;
     private TelemetrySender telemetry;
@@ -93,7 +93,25 @@ public final class AircraftSimulator {
         }
         System.out.println("CRSF self-test OK: attitude, battery, flight mode and GPS decode with jcrsf 0.0.2");
 
-        if (cfg.betaflight) {
+        if (cfg.inav) {
+            InavAircraft inav = new InavAircraft(cfg, this::message);
+            if (cfg.inavDiff != null) {
+                try {
+                    inav.applyConfig(InavConfig.fromDiff(java.nio.file.Path.of(cfg.inavDiff), this::message));
+                } catch (java.io.IOException e) {
+                    System.out.println("Cannot read " + cfg.inavDiff + ": " + e.getMessage());
+                    System.exit(1);
+                    return;
+                }
+            }
+            inav.start();
+            sitl = inav;
+            model = inav;
+            System.out.printf(Locale.ROOT, "INAV SITL at %s: sensors/motors <- MSP simulator tcp %d, CRSF RC and "
+                    + "telemetry <-> tcp %d (INAV UART3); INAV Configurator can use tcp 5760%n", cfg.inavHost,
+                    InavAircraft.MSP_PORT, InavAircraft.RX_PORT);
+        } else if (cfg.betaflight) {
+            BetaflightAircraft betaflight;
             try {
                 betaflight = new BetaflightAircraft(cfg);
             } catch (BindException e) {
@@ -103,6 +121,7 @@ public final class AircraftSimulator {
                 return;
             }
             betaflight.start();
+            sitl = betaflight;
             model = betaflight;
             System.out.printf(Locale.ROOT, "Betaflight SITL at %s: sensors -> udp %d, RC -> udp %d, motors <- udp %d, "
                             + "status <- MSP tcp %d%n", cfg.bfHost, QuadPhysics.STATE_PORT, BetaflightAircraft.RC_PORT,
@@ -252,8 +271,8 @@ public final class AircraftSimulator {
                     return bridge.stepClock(Long.parseLong(v.startsWith("+") ? v.substring(1) : v));
                 }
                 case "reset" -> {
-                    if (betaflight == null) return "reset only applies with --betaflight";
-                    betaflight.reset();
+                    if (sitl == null) return "reset only applies with --betaflight or --inav";
+                    sitl.reset();
                     return "quad back on the pad (disarm first if it is still armed)";
                 }
                 case "s" -> {
@@ -306,7 +325,7 @@ public final class AircraftSimulator {
                 m.remainingPct(), impairment.delayMs(), SignalConditions.fmtLoss(impairment.lossPercent()),
                 impairment.jitterMs(), impairment.reorder() ? " (reordering)" : " (in order)",
                 signal.status() == null ? "" : ", " + signal.status(),
-                "\n" + bridge.details() + (betaflight == null ? "" : "\n" + betaflight.details()));
+                "\n" + bridge.details() + (sitl == null ? "" : "\n" + sitl.details()));
     }
 
     private void printStatus() {
@@ -365,10 +384,10 @@ public final class AircraftSimulator {
         }
         b.append(" | ").append(m.mode());
         if (!m.armed() && !m.armBlockReason().isEmpty()) {
-            b.append(betaflight == null ? "(" : " ARM BLOCKED: (").append(m.armBlockReason()).append(')');
+            b.append(sitl == null ? "(" : " ARM BLOCKED: (").append(m.armBlockReason()).append(')');
         }
-        if (betaflight != null) {
-            String ev = betaflight.recentEvent();
+        if (sitl != null) {
+            String ev = sitl.recentEvent();
             if (!ev.isEmpty()) b.append(" | ").append(ev);
         }
         b.append(String.format(Locale.ROOT, " | stalls %d max %dms", s.stalls(), s.longestGapMs()));

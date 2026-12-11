@@ -46,10 +46,11 @@ final class QuadPhysics implements AutoCloseable {
     private static final double[] MX = {-ARM, ARM, -ARM, ARM};
     private static final double[] MY = {ARM, ARM, -ARM, -ARM};
     private static final double[] YAW_SIGN = {-1, 1, 1, -1};
+    private volatile double yawTorqueSign = 1;          // -1 for props-out (reversed motor direction)
 
     private final double lat0, lon0;
     private final int cells, capacityMah;
-    private final DatagramSocket stateSocket;
+    private final DatagramSocket stateSocket;          // null when driven through setMotorCommands (INAV)
     private final DatagramSocket motorSocket;
     private final InetSocketAddress stateDest;
     private final Thread stepThread, motorThread;
@@ -68,21 +69,38 @@ final class QuadPhysics implements AutoCloseable {
     private double simTime;
     private double usedMah, amps, volts;
     private String event = "";
+    private double[] lastAcc = {0, 0, -G};               // specific force from the last step, FRD
     private java.io.PrintWriter log;     // -Dsim.physicsLog=file.csv, for tuning
     private long eventNs;
 
+    /** Linked to Betaflight SITL over its Gazebo UDP interface. */
     QuadPhysics(String bfHost, double lat, double lon, int cells, int capacityMah) throws SocketException {
+        this(lat, lon, cells, capacityMah, true, bfHost);
+    }
+
+    /** No network link: motor commands come from {@link #setMotorCommands}, sensors from {@link #sensors()}. */
+    QuadPhysics(double lat, double lon, int cells, int capacityMah) throws SocketException {
+        this(lat, lon, cells, capacityMah, false, null);
+    }
+
+    private QuadPhysics(double lat, double lon, int cells, int capacityMah, boolean udp, String bfHost) throws SocketException {
         this.lat0 = lat;
         this.lon0 = lon;
         this.cells = Math.max(1, cells);
         this.capacityMah = Math.max(50, capacityMah);
         this.volts = 4.2 * this.cells;
-        this.stateSocket = new DatagramSocket();
-        this.stateDest = new InetSocketAddress(bfHost, STATE_PORT);
-        this.motorSocket = new DatagramSocket(null);
-        motorSocket.setReuseAddress(true);
-        motorSocket.bind(new InetSocketAddress(MOTOR_PORT));
-        motorSocket.setSoTimeout(200);
+        if (udp) {
+            this.stateSocket = new DatagramSocket();
+            this.stateDest = new InetSocketAddress(bfHost, STATE_PORT);
+            this.motorSocket = new DatagramSocket(null);
+            motorSocket.setReuseAddress(true);
+            motorSocket.bind(new InetSocketAddress(MOTOR_PORT));
+            motorSocket.setSoTimeout(200);
+        } else {
+            this.stateSocket = null;
+            this.stateDest = null;
+            this.motorSocket = null;
+        }
         String logPath = System.getProperty("sim.physicsLog");
         if (logPath != null) {
             try {
@@ -99,8 +117,41 @@ final class QuadPhysics implements AutoCloseable {
     }
 
     void start() {
-        motorThread.start();
+        if (motorSocket != null) motorThread.start();
         stepThread.start();
+    }
+
+    /** Motor commands 0..1 in Betaflight/INAV QUADX order, from a flight controller that is not on UDP. */
+    void setMotorCommands(float[] c) {
+        synchronized (this) {
+            for (int i = 0; i < 4 && i < c.length; i++) command[i] = c[i];
+        }
+        lastMotorPacketNs = System.nanoTime();
+        motorPackets++;
+    }
+
+    /** Props-out (reversed motor direction) reverses the frame's reaction torque. */
+    void setPropsOut(boolean propsOut) {
+        yawTorqueSign = propsOut ? -1 : 1;
+    }
+
+    /** What an IMU, baro and GPS on the quad would read now. Frames: body FRD, world NED. */
+    record Sensors(double gyroP, double gyroQ, double gyroR, double accX, double accY, double accZ,
+                   double rollDeg, double pitchDeg, double headingDeg, double lat, double lon, double altM,
+                   double vN, double vE, double vD, double pressurePa, double volts) {
+    }
+
+    synchronized Sensors sensors() {
+        double w = q[0], x = q[1], y = q[2], z = q[3];
+        double roll = Math.toDegrees(Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)));
+        double pitch = Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))));
+        double yaw = Math.toDegrees(Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)));
+        double lat = lat0 + pN / METRES_PER_DEG_LAT;
+        double lon = lon0 + pE / (METRES_PER_DEG_LAT * Math.max(0.01, Math.cos(Math.toRadians(lat0))));
+        double alt = GROUND_ELEVATION - pD;
+        return new Sensors(Math.toDegrees(wx), Math.toDegrees(wy), Math.toDegrees(wz), lastAcc[0], lastAcc[1], lastAcc[2],
+                roll, pitch, (yaw + 360) % 360, lat, lon, -pD, vN, vE, vD,
+                101325.0 * Math.pow(1.0 - 2.25577e-5 * alt, 5.25588), volts);
     }
 
     /** Puts the quad back on the pad, level, motors stopped. */
@@ -153,18 +204,20 @@ final class QuadPhysics implements AutoCloseable {
         long stepNs = (long) (DT * 1e9);
         byte[] out = new byte[18 * 8];
         ByteBuffer bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
-        DatagramPacket packet = new DatagramPacket(out, out.length, stateDest);
+        DatagramPacket packet = stateDest == null ? null : new DatagramPacket(out, out.length, stateDest);
         while (running) {
             long now = System.nanoTime();
             if (now - next > 100_000_000L) next = now;    // fell far behind (debugger, sleep): don't catch up
             int steps = 0;
             while (now - next >= 0 && steps < 20) {
                 double[] sensors = step();
-                fillState(bb, sensors);
-                try {
-                    stateSocket.send(packet);
-                } catch (Exception e) {
-                    if (running) System.err.println("\n[physics] state send: " + e.getMessage());
+                if (stateSocket != null) {
+                    fillState(bb, sensors);
+                    try {
+                        stateSocket.send(packet);
+                    } catch (Exception e) {
+                        if (running) System.err.println("\n[physics] state send: " + e.getMessage());
+                    }
                 }
                 next += stepNs;
                 steps++;
@@ -194,7 +247,7 @@ final class QuadPhysics implements AutoCloseable {
             totalThrust += t;
             tx += -MY[i] * t;          // r x F with F = (0, 0, -t)
             ty += MX[i] * t;
-            tz += YAW_SIGN[i] * YAW_TORQUE_PER_N * t;
+            tz += yawTorqueSign * YAW_SIGN[i] * YAW_TORQUE_PER_N * t;
         }
 
         // rotational dynamics (Euler's equations, diagonal inertia)
@@ -258,7 +311,7 @@ final class QuadPhysics implements AutoCloseable {
 
         // accelerometer: specific force = R^T (a - g), from the velocity change actually applied
         double aN = (vN - oldN) / DT, aE = (vE - oldE) / DT, aD = (vD - oldD) / DT - G;
-        return new double[]{
+        return lastAcc = new double[]{
                 r[0][0] * aN + r[1][0] * aE + r[2][0] * aD,
                 r[0][1] * aN + r[1][1] * aE + r[2][1] * aD,
                 r[0][2] * aN + r[1][2] * aE + r[2][2] * aD};
@@ -385,7 +438,7 @@ final class QuadPhysics implements AutoCloseable {
     public void close() {
         running = false;
         if (log != null) log.close();
-        stateSocket.close();
-        motorSocket.close();
+        if (stateSocket != null) stateSocket.close();
+        if (motorSocket != null) motorSocket.close();
     }
 }

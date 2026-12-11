@@ -13,7 +13,7 @@ import java.util.List;
  * Betaflight's UDP RC input (9004). Betaflight runs its own arming checks, modes, failsafe and GPS Rescue,
  * and flies {@link QuadPhysics}. Its state comes back over MSP.
  */
-final class BetaflightAircraft implements Aircraft {
+final class BetaflightAircraft implements SitlAircraft {
 
     static final int RC_PORT = 9004;
 
@@ -60,7 +60,8 @@ final class BetaflightAircraft implements Aircraft {
         }
     }
 
-    void reset() {
+    @Override
+    public void reset() {
         physics.reset();
     }
 
@@ -106,7 +107,8 @@ final class BetaflightAircraft implements Aircraft {
     }
 
     /** One line for the "i" command. */
-    String details() {
+    @Override
+    public String details() {
         MspClient.Status s = msp.status();
         float[] m = physics.motorCommands();
         List<String> flags = s.armingFlagNames();
@@ -120,7 +122,8 @@ final class BetaflightAircraft implements Aircraft {
                 physics.recentEvent().isEmpty() ? "" : "\n          " + physics.recentEvent());
     }
 
-    String recentEvent() {
+    @Override
+    public String recentEvent() {
         return physics.recentEvent();
     }
 

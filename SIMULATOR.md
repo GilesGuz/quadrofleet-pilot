@@ -10,6 +10,7 @@ Use two console windows in the repository folder:
 2. `run-sim.bat` (or `gradlew.bat :app:sim`).
 
 To fly the real Betaflight firmware (arming checks, failsafe, GPS Rescue, your quad's own settings) instead of the built-in model, see [BETAFLIGHT.md](BETAFLIGHT.md).
+For INAV (the 2.5" quad), see [INAV.md](INAV.md).
 
 `run-sim.bat` gives a live status line that redraws five times a second. `gradlew.bat :app:sim` works too, but Gradle prints the status as one new line per second.
 

@@ -73,6 +73,17 @@ final class TelemetrySender implements AutoCloseable {
         model.advance(now);
         FlightModel.Snapshot s = model.snapshot(now);
 
+        if (model instanceof TelemetrySource fc) {
+            // The flight controller's own CRSF telemetry, as the SSC30KQ forwards it.
+            for (byte[] f : fc.drainTelemetry()) sendCrsf(f);
+            if (now - lastOipcNs >= 500_000_000L) {
+                sendOipc(s, (now - lastOipcNs) / 1e9);
+                lastOipcNs = now;
+            }
+            tick++;
+            return;
+        }
+
         sendCrsf(CrsfTelemetry.attitude(Math.toRadians(s.pitchDeg()), Math.toRadians(s.rollDeg()),
                 Math.toRadians(s.yawDeg())));
         if (tick % 4 == 0) {
