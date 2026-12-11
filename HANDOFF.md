@@ -67,6 +67,8 @@ POS HOLD on AUX2 high (`aux 3 11 1 1700 2100`), `nav_mc_althold_throttle = MID_S
 | 776f00b | Big flight-mode banner (RTH / POS HOLD / ALT HOLD / FAILSAFE), INAV mode names |
 | 13816f4 | Cellular signal gauge (modem RSRP/SINR from the camera's AT+QENG line + real link gaps) and "switch to POS HOLD" prompt |
 | c63c4cd | **Controller loss no longer disarms** (review F1): RTH request while armed; RTH / HOLD / TAKE CONTROL buttons, F9/F10/F12; polled controller (L1); no frames until arm state known after CONNECT (L4) |
+| b235f18 | Rescue falls back to ALT HOLD when the aircraft refuses RTH / POS HOLD (no GPS heading yet) |
+| f823e85 | Rescue buttons moved to the left middle (they covered the battery/link text) |
 
 Before c63c4cd goes to a real quad: map `rescue.*` in application.properties to that quad's switches
 (defaults: ARM CH5, HOLD CH6 = 2000, RTH CH7 = 2000, throttle 1500), and give the quad RTH/POS HOLD on those
