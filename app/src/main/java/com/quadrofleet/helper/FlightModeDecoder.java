@@ -71,6 +71,14 @@ public final class FlightModeDecoder {
             case "PASS" -> "PASSTHRU";
             case "MANU" -> "MANUAL";
             case "LAND" -> "LANDING";
+            // INAV (telemetry/crsf.c)
+            case "AH" -> "ALT HOLD";
+            case "HOLD" -> "POS HOLD";
+            case "WP" -> "WAYPOINT";
+            case "CRUZ" -> "CRUISE";
+            case "CRSH" -> "COURSE HOLD";
+            case "HRST" -> "HOME RESET";
+            case "ANGH" -> "ANGLE HOLD";
             default -> mode;
         };
     }

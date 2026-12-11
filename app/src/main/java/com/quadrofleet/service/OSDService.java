@@ -36,6 +36,8 @@ public class OSDService {
     private Label flightModeLabel;
     private Label telemetryAgeLabel;
     private Label videoStaleLabel;
+    private Label modeBannerLabel;
+    private javafx.scene.layout.HBox modeBannerBox;
     private boolean videoDimmed;
     private final ColorAdjust staleVideoEffect = new ColorAdjust(0, -1.0, -0.35, 0);   // grey and darker
 
@@ -101,6 +103,38 @@ public class OSDService {
         String mode = status.getFlightMode();
         if (mode == null) return "WAITING...";
         return status.getFlightModeAgeMs() > FlightStatus.MODE_STALE_MS ? mode + " (old)" : mode;
+    }
+
+    private static final String BANNER_STYLE = "-fx-font-weight: bold; -fx-font-size: 26px; -fx-padding: 4 18 4 18; "
+            + "-fx-background-radius: 6; -fx-text-fill: ";
+
+    /**
+     * Big banner for the modes where the aircraft is flying itself (RTH, holds, failsafe), so they cannot be
+     * missed: text, text colour, background colour; null for no banner. Marked "(old)" when the mode is stale.
+     */
+    private static String[] generateModeBanner() {
+        FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
+        String mode = status.getFlightMode();
+        if (mode == null) return null;
+        boolean old = status.getFlightModeAgeMs() > FlightStatus.MODE_STALE_MS;
+        String[] b = switch (mode) {
+            case "FAILSAFE" -> new String[]{"FAILSAFE", "white", "#D01C1C"};
+            case "RTH" -> new String[]{"RTH - RETURNING HOME", "black", "#FF9800"};
+            case "LANDING" -> new String[]{"LANDING", "black", "#FF9800"};
+            case "HOME RESET" -> new String[]{"HOME RESET", "black", "#FF9800"};
+            case "POS HOLD" -> new String[]{"POS HOLD", "black", "#29D3F0"};
+            case "POS HOLD FAIL" -> new String[]{"POS HOLD FAILED", "white", "#D01C1C"};
+            case "ALT HOLD" -> new String[]{"ALT HOLD", "white", "#2F6FE0"};
+            case "WAYPOINT" -> new String[]{"WAYPOINT MISSION", "black", "#C9A0FF"};
+            case "CRUISE", "COURSE HOLD" -> new String[]{mode, "white", "#2F6FE0"};
+            default -> null;
+        };
+        if (b != null && old) {
+            b[0] = b[0] + " (old)";
+            b[1] = "#DDDDDD";
+            b[2] = "#555555";
+        }
+        return b;
     }
 
     private static final String AGE_STYLE = "-fx-font-weight: bold; -fx-font-size: 14px; "
@@ -207,6 +241,14 @@ public class OSDService {
         videoStaleLabel.setAlignment(javafx.geometry.Pos.CENTER);
         videoStaleLabel.setMouseTransparent(true);
 
+        modeBannerLabel = new Label();
+        modeBannerBox = new javafx.scene.layout.HBox(modeBannerLabel);
+        modeBannerBox.setAlignment(javafx.geometry.Pos.CENTER);
+        modeBannerBox.setMouseTransparent(true);
+        AnchorPane.setTopAnchor(modeBannerBox, 90.0);
+        AnchorPane.setLeftAnchor(modeBannerBox, 0.0);
+        AnchorPane.setRightAnchor(modeBannerBox, 0.0);
+
         pitchLabel = createLabel("");
         AnchorPane.setBottomAnchor(pitchLabel, 10.0);
         AnchorPane.setLeftAnchor(pitchLabel, 10.0);
@@ -269,7 +311,7 @@ public class OSDService {
         distanceIcon.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
         overlayPane.getChildren().addAll(
-                videoStaleLabel, dateTimeLabel, armedStatusLabel, flightModeLabel, telemetryAgeLabel,
+                videoStaleLabel, modeBannerBox, dateTimeLabel, armedStatusLabel, flightModeLabel, telemetryAgeLabel,
                 pitchLabel, batteryLabel, gpsLabel, gpsIcon,
                 compassDirectionLabel, compassTargetIcon, groundSpeedLabel,
                 homeLabel, altitudeLabel, distanceLabel, distanceIcon
@@ -311,6 +353,13 @@ public class OSDService {
                 armedStatusLabel.setStyle(ARM_STYLE + armed[1] + ";");
 
                 flightModeLabel.setText(generateFlightModeLabel());
+
+                String[] banner = generateModeBanner();
+                modeBannerBox.setVisible(banner != null);
+                if (banner != null) {
+                    modeBannerLabel.setText(banner[0]);
+                    modeBannerLabel.setStyle(BANNER_STYLE + banner[1] + "; -fx-background-color: " + banner[2] + ";");
+                }
 
                 String videoWarning = generateVideoStaleLabel();
                 videoStaleLabel.setText(videoWarning);
