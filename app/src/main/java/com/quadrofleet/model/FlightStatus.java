@@ -18,6 +18,11 @@ public class FlightStatus {
 
     private volatile String rawFlightMode;    // the mode text as the FC sent it (type byte removed)
 
+    private volatile long lastTelemetryNanos; // System.nanoTime() of the last decoded telemetry frame, 0 = none
+
+    /** After this long without any telemetry frame the OSD reports telemetry as lost. */
+    public static final long TELEMETRY_STALE_MS = 1500;
+
     private boolean angleMode;
 
     private boolean altHoldMode;
@@ -80,6 +85,7 @@ public class FlightStatus {
         armState = ArmState.UNKNOWN;
         lastModeNanos = 0;
         rawFlightMode = null;
+        lastTelemetryNanos = 0;
         setAngleMode(false);
         setAltHoldMode(false);
         setFlightMode(null);
@@ -115,6 +121,13 @@ public class FlightStatus {
      */
     public void setNowLastPacket() {
         lastPacket = LocalDateTime.now();
+        lastTelemetryNanos = System.nanoTime();
+    }
+
+    /** Milliseconds since the last decoded telemetry frame (monotonic clock), or -1 if none since the last flush. */
+    public long getTelemetryAgeMs() {
+        long t = lastTelemetryNanos;
+        return t == 0 ? -1 : (System.nanoTime() - t) / 1_000_000L;
     }
 
     /**

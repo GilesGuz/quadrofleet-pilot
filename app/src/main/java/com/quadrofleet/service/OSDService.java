@@ -32,6 +32,7 @@ public class OSDService {
     private Label dateTimeLabel;
     private Label armedStatusLabel;
     private Label flightModeLabel;
+    private Label telemetryAgeLabel;
     private Label pitchLabel;
     private Label groundSpeedLabel;
     private Label altitudeLabel;
@@ -92,6 +93,19 @@ public class OSDService {
         String mode = status.getFlightMode();
         if (mode == null) return "WAITING...";
         return status.getArmState() == FlightStatus.ArmState.UNKNOWN ? mode + " (old)" : mode;
+    }
+
+    private static final String AGE_STYLE = "-fx-font-weight: bold; -fx-font-size: 14px; "
+            + "-fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1); -fx-text-fill: ";
+
+    /** Text and colour for how old the telemetry on screen is. */
+    private static String[] generateTelemetryAgeLabel() {
+        long age = FlightConfigService.getInstance().getFlightStatus().getTelemetryAgeMs();
+        if (age < 0) return new String[]{"NO TELEMETRY YET", "#FFD700"};
+        if (age > FlightStatus.TELEMETRY_STALE_MS) {
+            return new String[]{String.format(Locale.US, "TELEMETRY LOST %.1fs - values below are old", age / 1000.0), "#FF4444"};
+        }
+        return new String[]{"TLM " + age + "ms", age > 500 ? "#FFD700" : "#DDDDDD"};
     }
 
     private static String generateGPSLabel() {
@@ -164,6 +178,10 @@ public class OSDService {
         AnchorPane.setTopAnchor(flightModeLabel, 60.0);
         AnchorPane.setLeftAnchor(flightModeLabel, 10.0);
 
+        telemetryAgeLabel = createLabel(AGE_STYLE + "#DDDDDD;");
+        AnchorPane.setTopAnchor(telemetryAgeLabel, 85.0);
+        AnchorPane.setLeftAnchor(telemetryAgeLabel, 10.0);
+
         pitchLabel = createLabel("");
         AnchorPane.setBottomAnchor(pitchLabel, 10.0);
         AnchorPane.setLeftAnchor(pitchLabel, 10.0);
@@ -226,7 +244,7 @@ public class OSDService {
         distanceIcon.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
         overlayPane.getChildren().addAll(
-                dateTimeLabel, armedStatusLabel, flightModeLabel,
+                dateTimeLabel, armedStatusLabel, flightModeLabel, telemetryAgeLabel,
                 pitchLabel, batteryLabel, gpsLabel, gpsIcon,
                 compassDirectionLabel, compassTargetIcon, groundSpeedLabel,
                 homeLabel, altitudeLabel, distanceLabel, distanceIcon
@@ -268,6 +286,10 @@ public class OSDService {
                 armedStatusLabel.setStyle(ARM_STYLE + armed[1] + ";");
 
                 flightModeLabel.setText(generateFlightModeLabel());
+
+                String[] tlm = generateTelemetryAgeLabel();
+                telemetryAgeLabel.setText(tlm[0]);
+                telemetryAgeLabel.setStyle(AGE_STYLE + tlm[1] + ";");
                 pitchLabel.setText(generatePitchRollLabel());
                 groundSpeedLabel.setText(generateGroundSpeedLabel());
                 altitudeLabel.setText(generateAltitudeLabel());
