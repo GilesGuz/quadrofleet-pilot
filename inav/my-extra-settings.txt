@@ -9,3 +9,7 @@ set nav_mc_althold_throttle = MID_STICK
 aux 4 10 2 1700 2100
 # Full-stick climb/descent in ALT HOLD and POSHOLD: 3 m/s (the diff has 120 = 1.2 m/s; INAV default 200).
 set nav_mc_manual_climb_rate = 300
+# INAV's own failsafe: RTH (lands in place if it has no heading yet), after 1.5 s without the receiver (rides
+# through tower handoffs). Only runs when the SSC30KQ goes silent: start with run-sim-inav.bat --bridge stop.
+set failsafe_procedure = RTH
+set failsafe_delay = 15

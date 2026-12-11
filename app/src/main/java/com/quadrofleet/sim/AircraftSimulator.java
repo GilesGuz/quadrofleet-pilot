@@ -135,8 +135,21 @@ public final class AircraftSimulator {
         }
         Aircraft aircraft = model;
         bridge = new DroneBridge(us -> aircraft.onChannels(us, System.nanoTime()), this::message);
-        System.out.println("Drone bridge: masina (as the camera firmware's masinaclient: 250 ms -> centred sticks, "
-                + "throttle 1500; 5 s -> AUX4 high; never stops). \"bridge stop\" or \"bridge hold\" to compare.");
+        switch (cfg.bridgeMode) {
+            case "stop" -> {
+                bridge.setMode(DroneBridge.Mode.STOP);
+                System.out.println("Drone bridge: stop (the SSC30KQ goes silent when the station does, so the FC's own "
+                        + "failsafe runs). \"bridge masina\" for today's camera firmware.");
+            }
+            case "hold" -> {
+                bridge.setMode(DroneBridge.Mode.HOLD);
+                System.out.println("Drone bridge: hold (repeats the last station frame). \"bridge masina\" for today's "
+                        + "camera firmware.");
+            }
+            default -> System.out.println("Drone bridge: masina (as the camera firmware's masinaclient: 250 ms -> "
+                    + "centred sticks, throttle 1500; 5 s -> AUX4 high; never stops). \"bridge stop\" or \"bridge hold\" "
+                    + "to compare.");
+        }
 
         try {
             control = new ControlReceiver(cfg.controlPort, bridge::fromStation, impairment);

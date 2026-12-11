@@ -80,6 +80,15 @@ To try a change in the sim without editing the diff, put CLI lines in `inav\my-e
 applied after the diff, and the startup message says how many. The diff is reloaded on every start, so
 changes made in the Configurator connected to SITL last only until the next simulator start.
 
+## Link loss: camera frames or the FC's failsafe
+
+Today the SSC30KQ (`masinaclient`) keeps writing its own built-in frames to the FC when the station goes quiet,
+so INAV never sees a receiver loss and its failsafe never runs. `run-sim-inav.bat --bridge stop` simulates the
+alternative: the SSC30KQ goes silent and INAV runs its own failsafe, which `inav\my-extra-settings.txt` sets to
+RTH after 1.5 s. In the comparison runs that was better in every case: it rode through handoffs, came home
+(or landed in place when it had no heading yet), never armed a quad sitting on the ground, and did not jump when
+the link came back: it stays in failsafe until the sticks are moved (INAV's `failsafe_stick_threshold`).
+
 ## The airframe
 
 INAV mode flies a model of the 2.5" (`--airframe micro25`): 1404 4600KV, Gemfan 3016 3" tri-blades, 3S 650 mAh
