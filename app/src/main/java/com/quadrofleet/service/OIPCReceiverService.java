@@ -120,6 +120,7 @@ public class OIPCReceiverService {
             }
         } else {
             FlightConfigService.getInstance().getFlightStatus().setGsmStatus(telemetry);
+            com.quadrofleet.helper.LinkQuality.modemLine(telemetry);
         }
     }
 }

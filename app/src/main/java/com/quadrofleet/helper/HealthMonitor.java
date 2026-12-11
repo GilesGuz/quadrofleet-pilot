@@ -27,6 +27,7 @@ public final class HealthMonitor {
     public static void markVideoFrame() {
         lastVideoFrameMs.set(System.currentTimeMillis());
         lastVideoFrameNanos = System.nanoTime();
+        LinkQuality.markVideo();
     }
 
     /** Milliseconds since the last video frame was painted (monotonic clock), or -1 if none this session. */
@@ -38,6 +39,7 @@ public final class HealthMonitor {
     /** Forgets the last video frame, so a new session starts at "no video yet". */
     public static void resetVideoFrameAge() {
         lastVideoFrameNanos = 0;
+        LinkQuality.reset();
     }
 
     public static long getLastControlSendMs() { return lastControlSendMs.get(); }

@@ -91,6 +91,7 @@ public class FrameReceiverService {
                         processFrame(frame);
                         if (frame.isTelemetry()) {
                             FlightConfigService.getInstance().getFlightStatus().setNowLastPacket();
+                            com.quadrofleet.helper.LinkQuality.markTelemetry();
                         }
                     });
                 } catch (SocketTimeoutException timeout) {

@@ -37,6 +37,10 @@ public class OSDService {
     private Label telemetryAgeLabel;
     private Label videoStaleLabel;
     private Label modeBannerLabel;
+    private javafx.scene.layout.HBox signalBox;
+    private final javafx.scene.shape.Rectangle[] signalBars = new javafx.scene.shape.Rectangle[4];
+    private Label signalLabel, signalDetailLabel, signalPromptLabel;
+    private long promptBlink;
     private javafx.scene.layout.HBox modeBannerBox;
     private boolean videoDimmed;
     private final ColorAdjust staleVideoEffect = new ColorAdjust(0, -1.0, -0.35, 0);   // grey and darker
@@ -135,6 +139,20 @@ public class OSDService {
             b[2] = "#555555";
         }
         return b;
+    }
+
+    private static final String[] HOLD_LIKE = {"POS HOLD", "RTH", "FAILSAFE", "LANDING", "WAYPOINT", "HOME RESET"};
+
+    /** The prompt to get into a hold before the link gets worse, or null. Only while armed in a hand-flown mode. */
+    private static String generateSignalPrompt(com.quadrofleet.helper.LinkQuality.Reading r) {
+        FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
+        boolean armed = status.getArmState() == FlightStatus.ArmState.ARMED
+                || (status.getArmState() == FlightStatus.ArmState.UNKNOWN
+                && status.getLastReportedArmState() == FlightStatus.ArmState.ARMED);
+        if (!armed || r.bars() > 1) return null;
+        String mode = status.getFlightMode();
+        if (mode != null) for (String m : HOLD_LIKE) if (mode.equals(m)) return null;
+        return r.linkLost() ? "LINK LOST - FLIP TO POS HOLD NOW" : "SIGNAL POOR - SWITCH TO POS HOLD";
     }
 
     private static final String AGE_STYLE = "-fx-font-weight: bold; -fx-font-size: 14px; "
@@ -248,6 +266,33 @@ public class OSDService {
         AnchorPane.setTopAnchor(modeBannerBox, 90.0);
         AnchorPane.setLeftAnchor(modeBannerBox, 0.0);
         AnchorPane.setRightAnchor(modeBannerBox, 0.0);
+
+        signalBox = new javafx.scene.layout.HBox(3);
+        signalBox.setAlignment(javafx.geometry.Pos.BOTTOM_LEFT);
+        signalBox.setMouseTransparent(true);
+        for (int i = 0; i < 4; i++) {
+            signalBars[i] = new javafx.scene.shape.Rectangle(7, 6 + 5 * i);
+            signalBars[i].setStroke(javafx.scene.paint.Color.BLACK);
+            signalBars[i].setStrokeWidth(1);
+            signalBox.getChildren().add(signalBars[i]);
+        }
+        signalLabel = createLabel(AGE_STYLE + "#DDDDDD;");
+        signalLabel.setPadding(new javafx.geometry.Insets(0, 0, 0, 6));
+        signalBox.getChildren().add(signalLabel);
+        AnchorPane.setTopAnchor(signalBox, 108.0);
+        AnchorPane.setLeftAnchor(signalBox, 10.0);
+        signalDetailLabel = createLabel("-fx-font-size: 11px; -fx-text-fill: #EEEEEE; "
+                + "-fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1);");
+        AnchorPane.setTopAnchor(signalDetailLabel, 136.0);
+        AnchorPane.setLeftAnchor(signalDetailLabel, 10.0);
+        signalPromptLabel = new Label();
+        javafx.scene.layout.HBox promptBox = new javafx.scene.layout.HBox(signalPromptLabel);
+        promptBox.setAlignment(javafx.geometry.Pos.CENTER);
+        promptBox.setMouseTransparent(true);
+        AnchorPane.setTopAnchor(promptBox, 140.0);
+        AnchorPane.setLeftAnchor(promptBox, 0.0);
+        AnchorPane.setRightAnchor(promptBox, 0.0);
+        overlayPane.getChildren().addAll(signalBox, signalDetailLabel, promptBox);
 
         pitchLabel = createLabel("");
         AnchorPane.setBottomAnchor(pitchLabel, 10.0);
@@ -367,6 +412,22 @@ public class OSDService {
                 if (dim != videoDimmed && view != null) {
                     view.setEffect(dim ? staleVideoEffect : null);
                     videoDimmed = dim;
+                }
+
+                com.quadrofleet.helper.LinkQuality.Reading sig = com.quadrofleet.helper.LinkQuality.read();
+                javafx.scene.paint.Color on = javafx.scene.paint.Color.web(sig.colour());
+                javafx.scene.paint.Color off = javafx.scene.paint.Color.rgb(255, 255, 255, 0.25);
+                for (int i = 0; i < 4; i++) signalBars[i].setFill(i < sig.bars() ? on : off);
+                signalLabel.setText(sig.label());
+                signalLabel.setStyle(AGE_STYLE + sig.colour() + ";");
+                signalDetailLabel.setText(sig.detail());
+                String prompt = generateSignalPrompt(sig);
+                signalPromptLabel.setVisible(prompt != null);
+                if (prompt != null) {
+                    boolean bright = (promptBlink++ / 6) % 2 == 0;     // blinks at about 1.7 Hz
+                    signalPromptLabel.setText(prompt);
+                    signalPromptLabel.setStyle(BANNER_STYLE + "white; -fx-background-color: "
+                            + (bright ? "#D01C1C" : "#7A0E0E") + ";");
                 }
 
                 String[] tlm = generateTelemetryAgeLabel();
