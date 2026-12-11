@@ -22,7 +22,7 @@ import java.util.Locale;
  * with the aircraft, so a re-plugged controller can't snap the sticks back or disarm in the air.
  *
  * <p>Channel mapping (application.properties, defaults = the 2.5" INAV sim setup):
- * rescue.enabled, rescue.arm.channel (5), rescue.hold.channel (6), rescue.hold.us (2000),
+ * rescue.enabled, rescue.arm.channel (5), rescue.hold.channel (6), rescue.hold.us (2000), rescue.althold.us (1500),
  * rescue.rth.channel (7), rescue.rth.us (2000), rescue.throttle.us (1500). Channels 5..8 = AUX1..AUX4.
  */
 public final class RescueService {
@@ -36,7 +36,10 @@ public final class RescueService {
     }
 
     private final boolean enabled;
-    private final int armCh, holdCh, holdUs, rthCh, rthUs, throttleUs;
+    private final int armCh, holdCh, holdUs, altHoldUs, rthCh, rthUs, throttleUs;
+    private static final java.util.Set<String> HAND_FLOWN =
+            java.util.Set.of("ANGLE", "ACRO", "HORIZON", "MANUAL", "ANGLE HOLD", "PASSTHRU");
+    private volatile boolean altHoldFallback;            // nav modes refused (no heading yet): ALT HOLD instead
 
     private volatile Request request = Request.NONE;
     private volatile String reason = "";
@@ -51,6 +54,7 @@ public final class RescueService {
         armCh = cfg.getIntClamped("rescue.arm.channel", 5, 5, 8);
         holdCh = cfg.getIntClamped("rescue.hold.channel", 6, 5, 8);
         holdUs = cfg.getIntClamped("rescue.hold.us", 2000, 900, 2100);
+        altHoldUs = cfg.getIntClamped("rescue.althold.us", 1500, 900, 2100);
         rthCh = cfg.getIntClamped("rescue.rth.channel", 7, 5, 8);
         rthUs = cfg.getIntClamped("rescue.rth.us", 2000, 900, 2100);
         throttleUs = cfg.getIntClamped("rescue.throttle.us", 1500, 900, 2100);
@@ -75,7 +79,10 @@ public final class RescueService {
     /** RTH or HOLD from the screen or keyboard. Works with or without a controller. */
     public synchronized void requestFromStation(Request r, String why) {
         if (!enabled || r == Request.NONE) return;
-        if (request != r) sinceNs = System.nanoTime();
+        if (request != r) {
+            sinceNs = System.nanoTime();
+            altHoldFallback = false;
+        }
         request = r;
         reason = why;
         message(r + " requested (" + why + ")");
@@ -87,6 +94,7 @@ public final class RescueService {
         request = Request.RTH;
         reason = why;
         sinceNs = System.nanoTime();
+        altHoldFallback = false;
         message("CONTROLLER LOST: RTH requested");
     }
 
@@ -105,6 +113,7 @@ public final class RescueService {
         }
         request = Request.NONE;
         reason = "";
+        altHoldFallback = false;
         message("control back to the controller");
         return null;
     }
@@ -174,9 +183,26 @@ public final class RescueService {
             return aux;
         }
         aux[armCh - 5] = 2000;
-        aux[holdCh - 5] = holdUs;
+        aux[holdCh - 5] = altHoldFallback ? altHoldUs : holdUs;
         if (rthCh != holdCh) aux[rthCh - 5] = request == Request.RTH ? rthUs : 1000;
         return aux;
+    }
+
+    /**
+     * Called every frame. If the aircraft is still in a hand-flown mode 0.7 s into a rescue, it refused RTH and
+     * POS HOLD (INAV without a GPS heading: no compass and not flown >= 3 m/s yet). In plain ANGLE the centre
+     * throttle climbs fast (sim: 30 m to 144 m), so put the hold channel on ALT HOLD, which needs only the
+     * barometer. RTH stays requested.
+     */
+    public void observeAircraft() {
+        if (request == Request.NONE || altHoldFallback || activeForMs() < 700 || !aircraftArmed()) return;
+        FlightStatus s = FlightConfigService.getInstance().getFlightStatus();
+        String mode = s.getFlightMode();
+        long age = s.getFlightModeAgeMs();
+        if (mode != null && age >= 0 && age < FlightStatus.MODE_STALE_MS && HAND_FLOWN.contains(mode)) {
+            altHoldFallback = true;
+            message(request + " not possible yet (aircraft stayed in " + mode + "): ALT HOLD instead, RTH still requested");
+        }
     }
 
     /** One line for the OSD while a rescue is active, or null. */
@@ -184,6 +210,7 @@ public final class RescueService {
         if (request == Request.NONE) return null;
         String what = request == Request.RTH ? "STATION RTH" : "STATION HOLD";
         if (!aircraftArmed()) what += " (aircraft disarmed: all switches low)";
+        else if (altHoldFallback) what += " -> ALT HOLD (no GPS heading yet)";
         return String.format(Locale.US, "%s - %s - %.0fs  [F12 / TAKE CONTROL]", what, reason, activeForMs() / 1000.0);
     }
 }

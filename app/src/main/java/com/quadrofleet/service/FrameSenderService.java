@@ -137,6 +137,7 @@ public class FrameSenderService {
         double[] sticks = {fc.getRoll(), fc.getPitch(), fc.getYaw(), fc.getThrottle()};
         int[] auxUs = {convertToPwm(aux[0]), convertToPwm(aux[1]), convertToPwm(aux[2]), convertToPwm(aux[3])};
         if (rescue.active()) {
+            rescue.observeAircraft();
             sticks = rescue.rescueSticks();
             auxUs = rescue.rescueAux(auxUs);
         }
