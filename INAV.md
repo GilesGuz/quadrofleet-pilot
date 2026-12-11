@@ -122,6 +122,12 @@ and RTH tests.
 - **Physics:** the 2.5" model above uses estimated weight, thrust curve, inertia and drag; hover throttle,
   battery and top-heaviness are close, fine handling and tuning are not (no prop wash, vibration or gyro noise).
   Use a blackbox log from the real quad for tuning questions.
+- **Steady timing matters.** INAV only gets fresh gyro data when the simulator sends it. If the PC stalls the
+  simulator (other busy programs, Windows timers), INAV flies on old data and the quad jitters or wobbles,
+  much like a real quad with a far too slow gyro. Type `i` + Enter: the `inav` line shows the rate and the worst
+  gap in the last second. About 500 Hz with gaps under ~5 ms is good. If the gaps are tens of ms: close
+  what you can, or try `run-sim-inav.bat --inav-hz 250`, or `--airframe generic` (heavier, more forgiving).
+  On this test machine, saturating the CPU gave 247 Hz with 40 ms gaps and a +-160 deg/s pitch wobble.
 - **Sensor rate:** INAV gets sensor data 500 times a second over the simulator link (a real FC reads its gyro
   thousands of times a second). At 250 a second the light 2.5" model wobbled at about 4.6 Hz after hard manoeuvres;
   at 500 it does not.

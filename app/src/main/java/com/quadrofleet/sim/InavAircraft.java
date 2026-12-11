@@ -53,8 +53,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private static final int HITL_ENABLE = 1, HITL_SIMULATE_BATTERY = 1 << 1, HITL_MUTE_BEEPER = 1 << 2,
             HITL_HAS_NEW_GPS_DATA = 1 << 4, HITL_EXT_BATTERY_VOLTAGE = 1 << 5;
     private static final int GPS_FIX_3D = 2;
-    private static final long CYCLE_NS = Math.max(1_000_000L,
-            (long) (1e9 / Integer.getInteger("sim.inavHz", 500)));   // sensor/motor exchange rate
+    private final long cycleNs;                          // sensor/motor exchange period (--inav-hz, default 500)
+    private volatile double worstGapMs, lastWorstGapMs;
     private static final long GPS_NS = 100_000_000;      // 10 Hz
 
     /** INAV 8 armingFlags bits that block arming (fc/runtime_config.h). */
@@ -104,11 +104,14 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
 
     InavAircraft(SimConfig cfg, Consumer<String> say) throws SocketException {
         this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah, cfg.airframe(Airframe.MICRO25));
+        this.cycleNs = (long) (1e9 / Math.max(50, Math.min(1000, cfg.inavHz)));
+        Pace.init();
         this.host = cfg.inavHost;
         this.say = say;
         mspThread = new Thread(this::mspLoop, "sim-inav-msp");
         rxThread = new Thread(this::rxLoop, "sim-inav-rx");
         mspThread.setDaemon(true);
+        mspThread.setPriority(Thread.MAX_PRIORITY);     // its timing is what INAV's control loop sees
         rxThread.setDaemon(true);
     }
 
@@ -380,6 +383,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
 
     private void runCycles(Msp msp) throws IOException {
         long next = System.nanoTime();
+        long lastCycleNs = 0;
         long lastGps = 0, lastStatus = 0, windowStart = System.nanoTime(), windowCycles = 0;
         while (running && pendingConfig == null) {
             long now = System.nanoTime();
@@ -424,15 +428,18 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             }
             cycles++;
             windowCycles++;
+            if (lastCycleNs != 0) worstGapMs = Math.max(worstGapMs, (now - lastCycleNs) / 1e6);
+            lastCycleNs = now;
             if (now - windowStart >= 1_000_000_000L) {
                 cycleHz = windowCycles * 1e9 / (now - windowStart);
+                lastWorstGapMs = worstGapMs;
+                worstGapMs = 0;
                 windowStart = now;
                 windowCycles = 0;
             }
-            next += CYCLE_NS;
-            long wait = next - System.nanoTime();
-            if (wait > 0) LockSupport.parkNanos(wait);
-            else if (wait < -100_000_000L) next = System.nanoTime();
+            next += cycleNs;
+            if (next - System.nanoTime() < -100_000_000L) next = System.nanoTime();
+            Pace.until(next);
         }
         if (!running) {
             // Sticks down, every switch low, so that INAV's last RC values cannot re-arm it (the bridge's
@@ -646,10 +653,10 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     @Override
     public String details() {
         float[] m = lastMotorUs;
-        return String.format(Locale.ROOT, "inav      %s, %d cycles (%.0f Hz), mode '%s' (%s), motors %.0f %.0f %.0f %.0f us%n"
+        return String.format(Locale.ROOT, "inav      %s, %d cycles (%.0f Hz, worst gap %.1f ms), mode '%s' (%s), motors %.0f %.0f %.0f %.0f us%n"
                         + "          arming blocked by: %s%s",
                 mspConnected ? "connected to " + host + ":" + MSP_PORT : "not connected (" + lastError + ")",
-                cycles, cycleHz, realTelemetry() ? flightModeText : modeText(),
+                cycles, cycleHz, lastWorstGapMs, realTelemetry() ? flightModeText : modeText(),
                 realTelemetry() ? "INAV's CRSF telemetry" : "CRSF telemetry made by the simulator: SITL has none",
                 m[0], m[1], m[2], m[3],
                 armed ? "(armed)" : String.join(" ", armingFlagNames(armingFlags)),

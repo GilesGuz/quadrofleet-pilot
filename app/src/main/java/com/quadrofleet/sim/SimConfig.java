@@ -38,6 +38,7 @@ final class SimConfig {
     boolean inav = false;         // fly INAV SITL through its MSP simulator interface
     String inavHost = "127.0.0.1";
     String inavDiff = null;
+    int inavHz = Integer.getInteger("sim.inavHz", 500);   // --inav-hz: INAV sensor/motor exchange rate
     String bridgeMode = "masina"; // --bridge masina|stop|hold: what the simulated SSC30KQ does on link loss
     String airframeName = null;   // --airframe; default per mode (generic for Betaflight, micro25 for INAV)
     double massKg = 0;            // --mass, overrides the airframe's (hover throttle kept)
@@ -78,6 +79,7 @@ final class SimConfig {
                 case "--bf-msp-port" -> c.bfMspPort = intArg(args, ++i, a);
                 case "--inav" -> c.inav = true;
                 case "--airframe" -> c.airframeName = next(args, ++i, a);
+                case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
                 case "--bridge" -> {
                     c.bridgeMode = next(args, ++i, a).toLowerCase(java.util.Locale.ROOT);
                     if (!c.bridgeMode.matches("masina|stop|hold"))
@@ -149,6 +151,8 @@ final class SimConfig {
                   --bridge <mode>         what the simulated SSC30KQ does when the station goes quiet: masina
                                           (its firmware today: built-in frames), stop (goes silent, so the
                                           FC's own failsafe runs), hold (repeats the last frame)
+                  --inav-hz <n>           how often INAV gets sensor data (default 500; 250 if your PC can't keep
+                                          up: the "i" command shows the rate and the worst gap)
                   --airframe <name>       physics: micro25 (the 2.5", default with --inav) or generic (350 g,
                                           default with --betaflight)
                   --mass <g>              all-up weight, e.g. --mass 268 (thrust is re-calibrated so the quad

@@ -125,6 +125,7 @@ final class QuadPhysics implements AutoCloseable {
         stepThread = new Thread(this::stepLoop, "sim-physics");
         motorThread = new Thread(this::motorLoop, "sim-motors");
         stepThread.setDaemon(true);
+        stepThread.setPriority(Thread.MAX_PRIORITY);
         motorThread.setDaemon(true);
     }
 
@@ -154,6 +155,7 @@ final class QuadPhysics implements AutoCloseable {
     }
 
     synchronized Sensors sensors() {
+        if (stateSocket == null) catchUp();
         double w = q[0], x = q[1], y = q[2], z = q[3];
         double roll = Math.toDegrees(Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)));
         double pitch = Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))));
@@ -230,7 +232,32 @@ final class QuadPhysics implements AutoCloseable {
         }
     }
 
+    private long nextStepNs;                             // INAV mode: real time the physics has reached
+
+    /**
+     * Runs the 1 ms steps that are due by now (INAV mode). Called before every sensor read, so the data INAV
+     * gets is current even if this machine's scheduler wakes the physics thread late (Windows).
+     */
+    private synchronized void catchUp() {
+        long now = System.nanoTime();
+        if (nextStepNs == 0 || now - nextStepNs > 100_000_000L) nextStepNs = now;   // start, or far behind
+        long stepNs = (long) (DT * 1e9);
+        int steps = 0;
+        while (now - nextStepNs >= 0 && steps < 200) {
+            step();
+            nextStepNs += stepNs;
+            steps++;
+        }
+    }
+
     private void stepLoop() {
+        if (stateSocket == null) {                       // INAV: the link loop calls catchUp() too
+            while (running) {
+                catchUp();
+                LockSupport.parkNanos(1_000_000L);
+            }
+            return;
+        }
         long next = System.nanoTime();
         long stepNs = (long) (DT * 1e9);
         byte[] out = new byte[18 * 8];
