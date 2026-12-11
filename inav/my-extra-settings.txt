@@ -5,3 +5,7 @@
 aux 3 11 1 1700 2100
 # Throttle stick centre = hold height in ALT HOLD and POSHOLD (the quad's diff has HOVER).
 set nav_mc_althold_throttle = MID_STICK
+# RTH on AUX3 high (AUX3 is unused in the diff; the camera's link-loss frames keep it low).
+aux 4 10 2 1700 2100
+# Full-stick climb/descent in ALT HOLD and POSHOLD: 3 m/s (the diff has 120 = 1.2 m/s; INAV default 200).
+set nav_mc_manual_climb_rate = 300
