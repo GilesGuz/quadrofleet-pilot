@@ -1,0 +1,76 @@
+package com.quadrofleet.helper;
+
+import com.quadrofleet.model.FlightStatus.ArmState;
+
+import java.util.Locale;
+
+/**
+ * Turns the CRSF flight-mode text into a display name and the aircraft's armed state.
+ *
+ * <p>Betaflight (telemetry/crsf.c) sends the mode, then one character when it is not armed and not in
+ * failsafe: {@code *} ready to arm, {@code !} arming blocked, {@code ?} ready but GPS Rescue not
+ * available. No suffix means armed. {@code !FS!} carries no suffix whether armed or not, so the last known
+ * state is kept. INAV sends {@code OK} or {@code WAIT} when disarmed and {@code !ERR} when arming is blocked.
+ *
+ * <p>jcrsf 0.0.2's {@code FlightModeFrame.getMode()} also returns the frame-type byte (0x21, '!') in front
+ * of the text, so "ANGL*" arrives as "!ANGL*". That byte is removed here.
+ */
+public final class FlightModeDecoder {
+
+    /** @param state null when the text does not say (failsafe): keep the previous state */
+    public record Decoded(String raw, String display, ArmState state) {
+    }
+
+    private FlightModeDecoder() {
+    }
+
+    public static Decoded decode(String text) {
+        if (text == null) return new Decoded("", "", null);
+        String s = text.replace("\0", "").trim();
+        if (s.startsWith("!") && s.length() > 1) {
+            String rest = s.substring(1);
+            // keep "!FS!" and "!ERR" if a fixed jcrsf ever stops adding the type byte
+            if (!rest.equals("FS!") && !rest.equals("ERR")) s = rest;
+        }
+        if (s.isEmpty()) return new Decoded("", "", null);
+
+        String upper = s.toUpperCase(Locale.ROOT);
+        switch (upper) {
+            case "!FS!":
+                return new Decoded(s, "FAILSAFE", null);
+            case "OK":
+                return new Decoded(s, "READY", ArmState.DISARMED);
+            case "WAIT":
+                return new Decoded(s, "WAIT GPS", ArmState.DISARMED);
+            case "!ERR":
+                return new Decoded(s, "ARM BLOCKED", ArmState.ARMING_BLOCKED);
+            default:
+                break;
+        }
+
+        ArmState state = ArmState.ARMED;
+        String mode = upper;
+        char last = upper.charAt(upper.length() - 1);
+        if (last == '*' || last == '!' || last == '?') {
+            state = last == '!' ? ArmState.ARMING_BLOCKED : ArmState.DISARMED;
+            mode = upper.substring(0, upper.length() - 1);
+        }
+        return new Decoded(s, displayName(mode), state);
+    }
+
+    private static String displayName(String mode) {
+        return switch (mode) {
+            case "ANGL", "ANGLE", "STAB" -> "ANGLE";
+            case "HOR" -> "HORIZON";
+            case "ACRO", "AIR" -> "ACRO";
+            case "RTH", "WRTH" -> "RTH";
+            case "POSH" -> "POS HOLD";
+            case "PHFL" -> "POS HOLD FAIL";
+            case "ALTH" -> "ALT HOLD";
+            case "PASS" -> "PASSTHRU";
+            case "MANU" -> "MANUAL";
+            case "LAND" -> "LANDING";
+            default -> mode;
+        };
+    }
+}

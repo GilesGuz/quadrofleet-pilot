@@ -4,15 +4,25 @@ import java.time.LocalDateTime;
 
 public class FlightStatus {
 
+    /** The aircraft's armed state as its flight-mode telemetry reports it. */
+    public enum ArmState { UNKNOWN, DISARMED, ARMING_BLOCKED, ARMED }
+
+    /** After this long without a flight-mode frame the armed state is shown as unknown. */
+    public static final long MODE_STALE_MS = 1500;
+
     // Telemetry
 
-    private boolean armed;
+    private volatile ArmState armState = ArmState.UNKNOWN;
+
+    private volatile long lastModeNanos;      // System.nanoTime() of the last flight-mode frame, 0 = none
+
+    private volatile String rawFlightMode;    // the mode text as the FC sent it (type byte removed)
 
     private boolean angleMode;
 
     private boolean altHoldMode;
 
-    private String flightMode;
+    private volatile String flightMode;
 
     private double pitch;
 
@@ -67,7 +77,9 @@ public class FlightStatus {
      * Sets numeric fields to zero and string fields to null.
      */
     public void flush() {
-        setArmed(false);
+        armState = ArmState.UNKNOWN;
+        lastModeNanos = 0;
+        rawFlightMode = null;
         setAngleMode(false);
         setAltHoldMode(false);
         setFlightMode(null);
@@ -112,6 +124,37 @@ public class FlightStatus {
      */
     public boolean isLastPacketExpired() {
         return lastPacket != null && LocalDateTime.now().minusSeconds(10).isAfter(lastPacket);
+    }
+
+    /**
+     * Records a flight-mode frame. {@code state} null (failsafe) keeps the previous state.
+     */
+    public void updateFlightMode(String raw, String display, ArmState state) {
+        this.rawFlightMode = raw;
+        this.flightMode = display;
+        if (state != null) this.armState = state;
+        this.lastModeNanos = System.nanoTime();
+    }
+
+    /** The armed state, or UNKNOWN when no flight-mode frame arrived in the last {@link #MODE_STALE_MS}. */
+    public ArmState getArmState() {
+        long age = getFlightModeAgeMs();
+        return age < 0 || age > MODE_STALE_MS ? ArmState.UNKNOWN : armState;
+    }
+
+    /** The last state the telemetry reported, however old. */
+    public ArmState getLastReportedArmState() {
+        return armState;
+    }
+
+    /** Milliseconds since the last flight-mode frame, or -1 if none since the last flush. */
+    public long getFlightModeAgeMs() {
+        long t = lastModeNanos;
+        return t == 0 ? -1 : (System.nanoTime() - t) / 1_000_000L;
+    }
+
+    public String getRawFlightMode() {
+        return rawFlightMode;
     }
 
     public LocalDateTime getLastPacket() {
@@ -222,12 +265,13 @@ public class FlightStatus {
         return this;
     }
 
+    /** True only when fresh telemetry says the aircraft is armed. */
     public boolean isArmed() {
-        return armed;
+        return getArmState() == ArmState.ARMED;
     }
 
     public FlightStatus setArmed(boolean armed) {
-        this.armed = armed;
+        this.armState = armed ? ArmState.ARMED : ArmState.DISARMED;
         return this;
     }
 

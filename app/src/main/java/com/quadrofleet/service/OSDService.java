@@ -1,6 +1,7 @@
 package com.quadrofleet.service;
 
 import com.quadrofleet.helper.GamepadHelper;
+import com.quadrofleet.model.FlightStatus;
 import javafx.application.Platform;
 import javafx.scene.control.Label;
 import javafx.scene.image.ImageView;
@@ -68,14 +69,29 @@ public class OSDService {
         return "\n" + GamepadHelper.generateCompassDirections(FlightConfigService.getInstance().getFlightStatus().getYaw());
     }
 
-    private static String generateArmedLabel() {
-        return FlightConfigService.getInstance().getFlightStatus().isArmed() ? "ARMED" : "DISARMED";
+    private static final String ARM_STYLE = "-fx-font-weight: bold; -fx-font-size: 18px; "
+            + "-fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1); -fx-text-fill: ";
+
+    /** Text and colour for the aircraft's armed state, from its own telemetry. */
+    private static String[] generateArmedLabel() {
+        FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
+        return switch (status.getArmState()) {
+            case ARMED -> new String[]{"ARMED", "#44FF44"};
+            case DISARMED -> new String[]{"DISARMED", "#FF4444"};
+            case ARMING_BLOCKED -> new String[]{"DISARMED - ARMING BLOCKED", "#FF8C00"};
+            case UNKNOWN -> {
+                FlightStatus.ArmState last = status.getLastReportedArmState();
+                yield new String[]{status.getFlightModeAgeMs() < 0 ? "ARM STATE ?"
+                        : "ARM STATE ? (last: " + last.name().replace('_', ' ') + ")", "#FFD700"};
+            }
+        };
     }
 
     private static String generateFlightModeLabel() {
-        String mode = FlightConfigService.getInstance().getFlightStatus().getFlightMode();
+        FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
+        String mode = status.getFlightMode();
         if (mode == null) return "WAITING...";
-        return mode.replace("!", "").replace("*", "").trim().toUpperCase();
+        return status.getArmState() == FlightStatus.ArmState.UNKNOWN ? mode + " (old)" : mode;
     }
 
     private static String generateGPSLabel() {
@@ -247,13 +263,9 @@ public class OSDService {
 
                 dateTimeLabel.setText(generateDateTimeLabel());
 
-                String status = generateArmedLabel();
-                armedStatusLabel.setText(status);
-                if ("ARMED".equals(status)) {
-                    armedStatusLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 18px; -fx-text-fill: #44FF44; -fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1);");
-                } else {
-                    armedStatusLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 18px; -fx-text-fill: #FF4444; -fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1);");
-                }
+                String[] armed = generateArmedLabel();
+                armedStatusLabel.setText(armed[0]);
+                armedStatusLabel.setStyle(ARM_STYLE + armed[1] + ";");
 
                 flightModeLabel.setText(generateFlightModeLabel());
                 pitchLabel.setText(generatePitchRollLabel());

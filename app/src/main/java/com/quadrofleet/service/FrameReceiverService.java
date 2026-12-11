@@ -1,6 +1,7 @@
 package com.quadrofleet.service;
 
 import com.quadrofleet.ConfigLoader;
+import com.quadrofleet.helper.FlightModeDecoder;
 import com.quadrofleet.helper.HealthMonitor;
 import systems.beep.crossfire.frame.AttitudeFrame;
 import systems.beep.crossfire.frame.BatteryFrame;
@@ -123,22 +124,10 @@ public class FrameReceiverService {
             FlightConfigService.getInstance().getFlightStatus().setRemaining(batteryFrame.getRemaining());
         } else if (frame instanceof FlightModeFrame) {
             FlightModeFrame flightModeFrame = (FlightModeFrame) frame;
-            String rawMode = flightModeFrame.getMode();
-            
-            if (rawMode != null) {
-                String displayMode = rawMode.toUpperCase();
-
-                if (displayMode.contains("AIR") || displayMode.contains("ACRO")) {
-                    displayMode = "ACRO";
-                } else if (displayMode.contains("STAB") || displayMode.contains("ANGLE")) {
-                    displayMode = "ANGLE";
-                } else if (displayMode.contains("!FS!") || displayMode.contains("FS")) {
-                    displayMode = "FAILSAFE";
-                } else if (displayMode.contains("RTH")) {
-                    displayMode = "RTH";
-                }
-
-                FlightConfigService.getInstance().getFlightStatus().setFlightMode(displayMode);
+            FlightModeDecoder.Decoded mode = FlightModeDecoder.decode(flightModeFrame.getMode());
+            if (!mode.display().isEmpty()) {
+                FlightConfigService.getInstance().getFlightStatus()
+                        .updateFlightMode(mode.raw(), mode.display(), mode.state());
             }
         } else if (frame instanceof GPSFrame) {
             GPSFrame gpsFrame = (GPSFrame) frame;
