@@ -3,3 +3,5 @@
 # The SSC30KQ's stock link-loss frame sends AUX2 high, so it lands in POSHOLD too (once the quad has
 # flown 3 m/s since arming; before that INAV can't hold position and stays in ANGLE).
 aux 3 11 1 1700 2100
+# Throttle stick centre = hold height in ALT HOLD and POSHOLD (the quad's diff has HOVER).
+set nav_mc_althold_throttle = MID_STICK
