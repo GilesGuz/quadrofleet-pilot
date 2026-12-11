@@ -12,6 +12,11 @@ Use two console windows in the repository folder:
 To fly the real Betaflight firmware (arming checks, failsafe, GPS Rescue, your quad's own settings) instead of the built-in model, see [BETAFLIGHT.md](BETAFLIGHT.md).
 For INAV (the 2.5" quad), see [INAV.md](INAV.md).
 
+**Trying other link-loss frames:** `frame` shows the SSC30KQ's built-in frames (what it sends the FC after
+250 ms and after 5 s without the station). `frame stab aux2=1500` or `frame fs aux2=1500 aux4=2001` changes
+them for this session only (channels: roll pitch thr yaw aux1..aux12), `frame default` puts the real
+firmware's back. Use it to try what the camera *should* send before changing its firmware.
+
 `run-sim.bat` gives a live status line that redraws five times a second. `gradlew.bat :app:sim` works too, but Gradle prints the status as one new line per second.
 
 ## Why the station needs `runLoopback`

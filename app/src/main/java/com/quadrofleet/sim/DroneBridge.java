@@ -65,6 +65,9 @@ final class DroneBridge implements AutoCloseable {
     private long lastWriteNs;
     private long lastStationNs;
     private State state = State.WAITING;
+    // the built-in frames the camera writes on link loss; start as the real firmware's, "frame" command edits them
+    private int[] stabFrame = STABILIZE_US.clone();
+    private int[] fsFrame = FAILSAFE_US.clone();
     private boolean elrsSwitched;
     private long gpioCalls;
 
@@ -115,10 +118,10 @@ final class DroneBridge implements AutoCloseable {
                                 gpioCalls++;                 // system("gpio clear N") every pass
                                 elrsSwitched = true;
                             } else if (elapsed >= FAILSAFE_MS) {
-                                current = FAILSAFE_US;
+                                current = fsFrame;
                                 state = State.FAILSAFE;
                             } else if (elapsed >= STABILIZE_MS) {
-                                current = STABILIZE_US;
+                                current = stabFrame;
                                 state = State.STABILIZE;
                             }
                         }
@@ -138,11 +141,11 @@ final class DroneBridge implements AutoCloseable {
         if (msg != null) say.accept(msg);
     }
 
-    private static String describe(State s) {
+    private String describe(State s) {
         return switch (s) {
             case PILOT -> "bridge: station frames reaching the FC again";
-            case STABILIZE -> "bridge: no control for 250 ms -> built-in frame: sticks centred, THROTTLE 1500, AUX1+AUX2 high";
-            case FAILSAFE -> "bridge: no control for 5 s -> built-in failsafe frame: same plus AUX4 high";
+            case STABILIZE -> "bridge: no control for 250 ms -> built-in frame: " + frameText(stabFrame);
+            case FAILSAFE -> "bridge: no control for 5 s -> built-in failsafe frame: " + frameText(fsFrame);
             case ELRS -> "bridge: no control for 5 min -> running 'gpio clear' (ELRS switch pin) through a shell on every pass";
             case WAITING -> "bridge: waiting";
         };
@@ -223,6 +226,57 @@ final class DroneBridge implements AutoCloseable {
     @Override
     public void close() {
         loop.shutdownNow();
+    }
+
+    private static final String[] NAMES = {"roll", "pitch", "thr", "yaw", "aux1", "aux2", "aux3", "aux4",
+            "aux5", "aux6", "aux7", "aux8", "aux9", "aux10", "aux11", "aux12"};
+
+    static String frameText(int[] f) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 8; i++) sb.append(i == 0 ? "" : " ").append(NAMES[i]).append('=').append(f[i]);
+        return sb.toString();
+    }
+
+    /**
+     * "frame" command: shows or edits the built-in frames, to try what the camera firmware should send.
+     * frame | frame stab aux2=1500 thr=1400 | frame fs aux4=2001 | frame default
+     */
+    synchronized String frameCommand(String args) {
+        boolean edited = !Arrays.equals(stabFrame, STABILIZE_US) || !Arrays.equals(fsFrame, FAILSAFE_US);
+        if (args == null || args.isBlank()) {
+            return "built-in frames" + (edited ? " (EDITED, not the real firmware's)" : " (as the real firmware)")
+                    + ":\n  250 ms-5 s (stab): " + frameText(stabFrame) + "\n  after 5 s  (fs):   " + frameText(fsFrame);
+        }
+        String[] w = args.trim().split("\\s+");
+        if (w[0].equals("default")) {
+            stabFrame = STABILIZE_US.clone();
+            fsFrame = FAILSAFE_US.clone();
+            if (state == State.STABILIZE) current = stabFrame;
+            if (state == State.FAILSAFE) current = fsFrame;
+            return "built-in frames back to the real firmware's\n" + frameCommand(null);
+        }
+        boolean stab = w[0].equals("stab") || w[0].equals("both");
+        boolean fs = w[0].equals("fs") || w[0].equals("both");
+        if (!stab && !fs || w.length < 2) {
+            throw new IllegalArgumentException("usage: frame | frame stab|fs|both <ch>=<us> ... | frame default"
+                    + "   (ch: roll pitch thr yaw aux1..aux12, e.g. frame stab aux2=1500)");
+        }
+        int[] ns = stabFrame.clone(), nf = fsFrame.clone();
+        for (int i = 1; i < w.length; i++) {
+            String[] kv = w[i].split("=");
+            int ch = Arrays.asList(NAMES).indexOf(kv.length == 2 ? kv[0] : "");
+            if (ch < 0) throw new IllegalArgumentException("unknown channel '" + w[i] + "' (roll pitch thr yaw aux1..aux12)");
+            int v = Integer.parseInt(kv[1]);
+            if (v < 900 || v > 2100) throw new IllegalArgumentException(kv[0] + "=" + v + ": use 900..2100 us");
+            if (stab) ns[ch] = v;
+            if (fs) nf[ch] = v;
+        }
+        stabFrame = ns;
+        fsFrame = nf;
+        if (state == State.STABILIZE) current = stabFrame;
+        if (state == State.FAILSAFE) current = fsFrame;
+        return "built-in frames EDITED (the real camera still sends its own until its firmware changes)\n"
+                + frameCommand(null);
     }
 
     static String describeFrames() {

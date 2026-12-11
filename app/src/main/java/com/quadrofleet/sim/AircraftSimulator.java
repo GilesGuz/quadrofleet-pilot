@@ -40,6 +40,8 @@ public final class AircraftSimulator {
               bridge masina|stop|hold   what the drone's bridge does when control stops: masina = the real
                        camera firmware (built-in frames, never stops), stop = FC sees the loss, hold = repeat last
               bridge reset  camera reboot                  clock +/-<s>  step the drone's clock (as NTP does)
+              frame    show the camera's built-in link-loss frames; frame stab|fs|both <ch>=<us> ... to try
+                       other values (e.g. frame stab aux2=1500), frame default to go back
               reset    Betaflight/INAV: put the quad back on the pad
               s        poll the station's /health        r   reset stall/jitter counters
               u        toggle microseconds / raw CRSF    i   details (video, counters)
@@ -265,6 +267,9 @@ public final class AircraftSimulator {
                         case "reset" -> bridge.reset();
                         default -> throw new IllegalArgumentException("usage: bridge masina | stop | hold | reset");
                     };
+                }
+                case "frame" -> {
+                    return bridge.frameCommand(cmd.trim().length() > 5 ? cmd.trim().substring(5) : null);
                 }
                 case "clock" -> {
                     String v = require(arg, "clock +<seconds> | clock -<seconds>");
