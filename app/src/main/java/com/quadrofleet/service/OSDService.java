@@ -1,9 +1,11 @@
 package com.quadrofleet.service;
 
 import com.quadrofleet.helper.GamepadHelper;
+import com.quadrofleet.helper.HealthMonitor;
 import com.quadrofleet.model.FlightStatus;
 import javafx.application.Platform;
 import javafx.scene.control.Label;
+import javafx.scene.effect.ColorAdjust;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.AnchorPane;
 import javafx.scene.layout.BorderPane;
@@ -33,6 +35,12 @@ public class OSDService {
     private Label armedStatusLabel;
     private Label flightModeLabel;
     private Label telemetryAgeLabel;
+    private Label videoStaleLabel;
+    private boolean videoDimmed;
+    private final ColorAdjust staleVideoEffect = new ColorAdjust(0, -1.0, -0.35, 0);   // grey and darker
+
+    /** After this long without a new video frame the picture is greyed out and marked stale. */
+    private static final long VIDEO_STALE_MS = 1000;
     private Label pitchLabel;
     private Label groundSpeedLabel;
     private Label altitudeLabel;
@@ -106,6 +114,14 @@ public class OSDService {
             return new String[]{String.format(Locale.US, "TELEMETRY LOST %.1fs - values below are old", age / 1000.0), "#FF4444"};
         }
         return new String[]{"TLM " + age + "ms", age > 500 ? "#FFD700" : "#DDDDDD"};
+    }
+
+    /** The centre warning for stale or missing video, or "" when video is fresh. */
+    private static String generateVideoStaleLabel() {
+        long age = HealthMonitor.getVideoFrameAgeMs();
+        if (age < 0) return "NO VIDEO YET";
+        if (age > VIDEO_STALE_MS) return String.format(Locale.US, "VIDEO STALE %.1fs", age / 1000.0);
+        return "";
     }
 
     private static String generateGPSLabel() {
@@ -182,6 +198,15 @@ public class OSDService {
         AnchorPane.setTopAnchor(telemetryAgeLabel, 85.0);
         AnchorPane.setLeftAnchor(telemetryAgeLabel, 10.0);
 
+        videoStaleLabel = createLabel("-fx-font-weight: bold; -fx-font-size: 34px; -fx-text-fill: #FF4444; "
+                + "-fx-effect: dropshadow(gaussian, black, 3, 1.0, 1, 1);");
+        AnchorPane.setTopAnchor(videoStaleLabel, 0.0);
+        AnchorPane.setBottomAnchor(videoStaleLabel, 0.0);
+        AnchorPane.setLeftAnchor(videoStaleLabel, 0.0);
+        AnchorPane.setRightAnchor(videoStaleLabel, 0.0);
+        videoStaleLabel.setAlignment(javafx.geometry.Pos.CENTER);
+        videoStaleLabel.setMouseTransparent(true);
+
         pitchLabel = createLabel("");
         AnchorPane.setBottomAnchor(pitchLabel, 10.0);
         AnchorPane.setLeftAnchor(pitchLabel, 10.0);
@@ -244,7 +269,7 @@ public class OSDService {
         distanceIcon.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
         overlayPane.getChildren().addAll(
-                dateTimeLabel, armedStatusLabel, flightModeLabel, telemetryAgeLabel,
+                videoStaleLabel, dateTimeLabel, armedStatusLabel, flightModeLabel, telemetryAgeLabel,
                 pitchLabel, batteryLabel, gpsLabel, gpsIcon,
                 compassDirectionLabel, compassTargetIcon, groundSpeedLabel,
                 homeLabel, altitudeLabel, distanceLabel, distanceIcon
@@ -287,6 +312,14 @@ public class OSDService {
 
                 flightModeLabel.setText(generateFlightModeLabel());
 
+                String videoWarning = generateVideoStaleLabel();
+                videoStaleLabel.setText(videoWarning);
+                boolean dim = !videoWarning.isEmpty();
+                if (dim != videoDimmed && view != null) {
+                    view.setEffect(dim ? staleVideoEffect : null);
+                    videoDimmed = dim;
+                }
+
                 String[] tlm = generateTelemetryAgeLabel();
                 telemetryAgeLabel.setText(tlm[0]);
                 telemetryAgeLabel.setStyle(AGE_STYLE + tlm[1] + ";");
@@ -321,6 +354,7 @@ public class OSDService {
     public void stop() {
         running = false;
         THREAD.interrupt();
+        if (view != null) Platform.runLater(() -> view.setEffect(null));
         
         Platform.runLater(() -> {
             if (overlayPane != null) {
