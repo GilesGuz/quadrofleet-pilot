@@ -31,6 +31,10 @@ would use later.
 
 ## Every time
 
+> **After a `git pull`, start one program and let it finish building before starting the other.** The
+> simulator and the station build the same code into the same folder; two builds at once trip over each
+> other ("cannot find symbol FlightConfigService" and ~100 more errors). Once built, the order doesn't matter.
+
 1. **Start INAV SITL** from the INAV Configurator's **SITL** tab, with **no simulator selected** (not X-Plane,
    not RealFlight) and no serial receiver. Start it, but you don't need to connect the Configurator.
    If you'd rather run it by hand, the Windows program is in the Configurator's folder under
