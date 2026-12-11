@@ -41,6 +41,7 @@ public class OSDService {
     private final javafx.scene.shape.Rectangle[] signalBars = new javafx.scene.shape.Rectangle[4];
     private Label signalLabel, signalDetailLabel, signalPromptLabel;
     private long promptBlink;
+    private Label rescueLabel, rescueMessageLabel;
     private javafx.scene.layout.HBox modeBannerBox;
     private boolean videoDimmed;
     private final ColorAdjust staleVideoEffect = new ColorAdjust(0, -1.0, -0.35, 0);   // grey and darker
@@ -292,7 +293,16 @@ public class OSDService {
         AnchorPane.setTopAnchor(promptBox, 140.0);
         AnchorPane.setLeftAnchor(promptBox, 0.0);
         AnchorPane.setRightAnchor(promptBox, 0.0);
-        overlayPane.getChildren().addAll(signalBox, signalDetailLabel, promptBox);
+        rescueLabel = new Label();
+        rescueMessageLabel = createLabel("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #FFD700; "
+                + "-fx-effect: dropshadow(gaussian, black, 2, 1.0, 1, 1);");
+        javafx.scene.layout.VBox rescueBox = new javafx.scene.layout.VBox(4, rescueLabel, rescueMessageLabel);
+        rescueBox.setAlignment(javafx.geometry.Pos.CENTER);
+        rescueBox.setMouseTransparent(true);
+        AnchorPane.setTopAnchor(rescueBox, 190.0);
+        AnchorPane.setLeftAnchor(rescueBox, 0.0);
+        AnchorPane.setRightAnchor(rescueBox, 0.0);
+        overlayPane.getChildren().addAll(signalBox, signalDetailLabel, promptBox, rescueBox);
 
         pitchLabel = createLabel("");
         AnchorPane.setBottomAnchor(pitchLabel, 10.0);
@@ -429,6 +439,16 @@ public class OSDService {
                     signalPromptLabel.setStyle(BANNER_STYLE + "white; -fx-background-color: "
                             + (bright ? "#D01C1C" : "#7A0E0E") + ";");
                 }
+
+                RescueService rescue = RescueService.getInstance();
+                String rb = rescue.banner();
+                rescueLabel.setVisible(rb != null);
+                if (rb != null) {
+                    rescueLabel.setText(rb);
+                    rescueLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 18px; -fx-padding: 4 14 4 14; "
+                            + "-fx-background-radius: 6; -fx-text-fill: black; -fx-background-color: #FFB300;");
+                }
+                rescueMessageLabel.setText(rescue.recentMessage());
 
                 String[] tlm = generateTelemetryAgeLabel();
                 telemetryAgeLabel.setText(tlm[0]);

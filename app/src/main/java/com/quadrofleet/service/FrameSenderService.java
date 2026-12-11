@@ -1,5 +1,7 @@
 package com.quadrofleet.service;
 
+import com.quadrofleet.model.FlightStatus;
+
 import com.quadrofleet.ConfigLoader;
 import com.quadrofleet.model.FlightConfig;
 import com.quadrofleet.helper.HealthMonitor;
@@ -76,14 +78,17 @@ public class FrameSenderService {
         long next = System.nanoTime();
         final long periodNanos = intervalMs * 1_000_000L;
 
+        final long startNs = System.nanoTime();
         while (running) {
             try {
-                byte[] channelsFrame = ChannelsFrame.builder()
-                        .setAddress(Address.FLIGHT_CONTROLLER)
-                        .setChannels(generateChannelsByFlightConfig(FlightConfigService.getInstance().getFlightConfig()))
-                        .build();
-
-                sendUdpPacket(channelsFrame);
+                int[] channels = channelsToSend(startNs);
+                if (channels != null) {
+                    byte[] channelsFrame = ChannelsFrame.builder()
+                            .setAddress(Address.FLIGHT_CONTROLLER)
+                            .setChannels(channels)
+                            .build();
+                    sendUdpPacket(channelsFrame);
+                }
 
                 next += periodNanos;
                 long sleepNanos = next - System.nanoTime();
@@ -110,22 +115,45 @@ public class FrameSenderService {
         }
     }
     
-    private static int[] generateChannelsByFlightConfig(FlightConfig flightConfig) {
-        int ch5 = convertToPwm(flightConfig.getChannel5());
-        int ch6 = convertToPwm(flightConfig.getChannel6());
-        int ch7 = convertToPwm(flightConfig.getChannel7());
-        int ch8 = convertToPwm(flightConfig.getChannel8());
+    /**
+     * The frame to send now: the controller's sticks, or the rescue frame (RescueService) when the controller
+     * is gone while the aircraft is armed, or RTH/HOLD was clicked. Null = send nothing this tick: right after
+     * CONNECT with no live controller, wait (up to 1.5 s) until the aircraft has said whether it is armed,
+     * so a station restart can't send "disarm" to an aircraft in the air (review L4).
+     */
+    private static int[] channelsToSend(long startNs) {
+        FlightConfig fc = FlightConfigService.getInstance().getFlightConfig();
+        RescueService rescue = RescueService.getInstance();
+        boolean live = GamepadService.controllerLive();
+        double[] aux = {fc.getChannel5(), fc.getChannel6(), fc.getChannel7(), fc.getChannel8()};
+        if (live) rescue.noteLiveFrame(aux);
+        FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
+        boolean armStateKnown = status.getArmState() != FlightStatus.ArmState.UNKNOWN
+                || status.getLastReportedArmState() != FlightStatus.ArmState.UNKNOWN;
+        if (!live && !rescue.active() && !armStateKnown && System.nanoTime() - startNs < 1_500_000_000L) return null;
+        if (!live && rescue.enabled() && !rescue.active() && rescue.aircraftArmed()) {
+            rescue.controllerLost(GamepadService.everConnected() ? "controller lost" : "no controller");
+        }
+        double[] sticks = {fc.getRoll(), fc.getPitch(), fc.getYaw(), fc.getThrottle()};
+        int[] auxUs = {convertToPwm(aux[0]), convertToPwm(aux[1]), convertToPwm(aux[2]), convertToPwm(aux[3])};
+        if (rescue.active()) {
+            sticks = rescue.rescueSticks();
+            auxUs = rescue.rescueAux(auxUs);
+        }
+        return buildChannels(sticks, auxUs);
+    }
 
+    private static int[] buildChannels(double[] sticks, int[] aux) {
         return ChannelBuilder.builder()
-                .setRoll(flightConfig.getRoll())
-                .setPitch(flightConfig.getPitch())
-                .setYaw(flightConfig.getYaw())
-                .setThrottle(flightConfig.getThrottle())
-                
-                .setChannel5(ch5)
-                .setChannel6(ch6)
-                .setChannel7(ch7)
-                .setChannel8(ch8)
+                .setRoll(sticks[0])
+                .setPitch(sticks[1])
+                .setYaw(sticks[2])
+                .setThrottle(sticks[3])
+
+                .setChannel5(aux[0])
+                .setChannel6(aux[1])
+                .setChannel7(aux[2])
+                .setChannel8(aux[3])
                 
                 .setChannel9(TelemetryHelper.FAILSAFE_MICROSECONDS_VALUE)
                 .setChannel10(TelemetryHelper.FAILSAFE_MICROSECONDS_VALUE)

@@ -28,6 +28,34 @@ public class GamepadService {
     
     private boolean isControllerConnected = false;
 
+    // shared with the sender and the rescue logic
+    private static volatile boolean connectedNow;
+    private static volatile boolean everConnected;
+    private static volatile long lastInputNs;            // last time a polled axis actually changed
+    private final short[] lastPolled = new short[8];
+    private boolean polledOnce;
+
+    /** A controller is plugged in, attached, and has moved since it was (re)connected. */
+    public static boolean controllerLive() {
+        return connectedNow && lastInputNs != 0;
+    }
+
+    public static boolean controllerConnected() {
+        return connectedNow;
+    }
+
+    public static boolean everConnected() {
+        return everConnected;
+    }
+
+    private void setConnected(boolean c) {
+        isControllerConnected = c;
+        connectedNow = c;
+        if (c) everConnected = true;
+        lastInputNs = 0;
+        polledOnce = false;
+    }
+
     public GamepadService() {
         THREAD = new Thread(this::SDLInitialization);
     }
@@ -77,7 +105,7 @@ public class GamepadService {
                             sdlGameController = SDL_GameControllerOpen(evt.jdevice.which);
                             if (sdlGameController != null) {
                                 System.out.println("Gamepad connected: " + SDL_GameControllerName(sdlGameController));
-                                isControllerConnected = true;
+                                setConnected(true);
                             }
                         }
                         break;
@@ -86,7 +114,7 @@ public class GamepadService {
                         if (sdlGameController != null) {
                             System.out.println("Gamepad disconnected");
                             sdlGameController = null;
-                            isControllerConnected = false;
+                            setConnected(false);
                         }
                         break;
 
@@ -96,7 +124,7 @@ public class GamepadService {
                             sdlJoyStick = SDL_JoystickOpen(evt.jdevice.which);
                             if (sdlJoyStick != null) {
                                 System.out.println("Joystick connected: " + SDL_JoystickName(sdlJoyStick));
-                                isControllerConnected = true;
+                                setConnected(true);
                             }
                         }
                         break;
@@ -107,17 +135,20 @@ public class GamepadService {
                             // (In simple single-joystick scenarios, we just reset)
                             System.out.println("Joystick disconnected");
                             sdlJoyStick = null;
-                            isControllerConnected = false;
+                            setConnected(false);
                         }
                         break;
 
                     case SDL_JOYAXISMOTION:
-                        if (evt.jaxis.which.equals(new SDL_JoystickID(0)) || isControllerConnected) {
-                            updateGamepadSticks(evt.jaxis);
-                        }
+                        // Not used: axes are polled below. On unplug SDL queues fake "back to the start
+                        // position" axis events (review section 4 / L1); polling an attached device can't see those.
                         break;
                 }
             }
+
+            pollAxes(sdlJoyStick != null ? sdlJoyStick
+                    : sdlGameController != null ? io.github.libsdl4j.api.gamecontroller.SdlGamecontroller
+                    .SDL_GameControllerGetJoystick(sdlGameController) : null);
 
             try {
                 Thread.sleep(5);
@@ -140,27 +171,45 @@ public class GamepadService {
         }
     }
 
-    private void updateGamepadSticks(SDL_JoyAxisEvent event) {
-        // Convert -32768..32767 to -1.0..1.0
-        double val = GamepadHelper.convertShortToDouble(event.value);
+    /** Reads every axis straight from the attached device; marks input when a value really changes. */
+    private void pollAxes(SDL_Joystick j) {
+        if (j == null || !isControllerConnected || !SDL_JoystickGetAttached(j)) return;
+        int n = Math.min(8, SDL_JoystickNumAxes(j));
+        for (int axis = 0; axis < n; axis++) {
+            short v = SDL_JoystickGetAxis(j, axis);
+            if (!polledOnce || v != lastPolled[axis]) {
+                if (polledOnce && Math.abs(v - lastPolled[axis]) > 200) lastInputNs = System.nanoTime();
+                lastPolled[axis] = v;
+                updateAxis(axis, v);
+            }
+        }
+        polledOnce = true;
+    }
 
-        if (event.axis == 0) {
+    private void updateAxis(int axis, short value) {
+        // Convert -32768..32767 to -1.0..1.0
+        double val = GamepadHelper.convertShortToDouble(value);
+        updateAxisValue(axis, val);
+    }
+
+    private void updateAxisValue(int axis, double val) {
+        if (axis == 0) {
             FlightConfigService.getInstance().getFlightConfig().setRoll(val);
-        } else if (event.axis == 1) {
+        } else if (axis == 1) {
             FlightConfigService.getInstance().getFlightConfig().setPitch(-val); // Inverted
-        } else if (event.axis == 3) {
+        } else if (axis == 3) {
             FlightConfigService.getInstance().getFlightConfig().setYaw(val);
-        } else if (event.axis == 2) {
+        } else if (axis == 2) {
             FlightConfigService.getInstance().getFlightConfig().setThrottle(val);
         } 
         // --- ANALOG AUX CHANNELS ---
-        else if (event.axis == 4) {
+        else if (axis == 4) {
             FlightConfigService.getInstance().getFlightConfig().setChannel5(val);
-        } else if (event.axis == 5) {
+        } else if (axis == 5) {
             FlightConfigService.getInstance().getFlightConfig().setChannel6(val);
-        } else if (event.axis == 6) {
+        } else if (axis == 6) {
             FlightConfigService.getInstance().getFlightConfig().setChannel7(val);
-        } else if (event.axis == 7) {
+        } else if (axis == 7) {
             FlightConfigService.getInstance().getFlightConfig().setChannel8(val);
         }
     }

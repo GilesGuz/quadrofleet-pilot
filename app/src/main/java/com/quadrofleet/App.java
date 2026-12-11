@@ -34,6 +34,7 @@ public class App extends Application {
     private VBox connectionLayer;
     private BorderPane videoLayer;
     private Button disconnectBtn;
+    private VBox rescuePanel;
     
     private Stage primaryStage;
     private ImageView videoView;
@@ -113,6 +114,7 @@ public class App extends Application {
         stage.setTitle(appName != null ? appName : "QuadroFleet Station");
         
         Scene scene = new Scene(rootLayout, 1024, 600);
+        scene.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, this::handleRescueKey);
         stage.setScene(scene);
         stage.setMinWidth(800);
         stage.setMinHeight(600);
@@ -223,6 +225,54 @@ public class App extends Application {
         disconnectBtn.setTranslateY(40);
         
         disconnectBtn.setOnAction(e -> handleDisconnect());
+        createRescuePanel();
+    }
+
+    /** RTH / HOLD / TAKE CONTROL (also F9 / F10 / F12): work with or without a controller (RescueService). */
+    private void createRescuePanel() {
+        Button rth = rescueButton("RTH  (F9)", "#FF9800");
+        Button hold = rescueButton("HOLD  (F10)", "#29D3F0");
+        Button take = rescueButton("TAKE CONTROL  (F12)", "#44FF44");
+        rth.setOnAction(e -> com.quadrofleet.service.RescueService.getInstance()
+                .requestFromStation(com.quadrofleet.service.RescueService.Request.RTH, "RTH clicked"));
+        hold.setOnAction(e -> com.quadrofleet.service.RescueService.getInstance()
+                .requestFromStation(com.quadrofleet.service.RescueService.Request.HOLD, "HOLD clicked"));
+        take.setOnAction(e -> com.quadrofleet.service.RescueService.getInstance().takeControl());
+        rescuePanel = new VBox(8, rth, hold, take);
+        rescuePanel.setAlignment(Pos.CENTER_RIGHT);
+        rescuePanel.setPickOnBounds(false);
+        rescuePanel.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+        StackPane.setAlignment(rescuePanel, Pos.CENTER_RIGHT);
+        StackPane.setMargin(rescuePanel, new Insets(0, 20, 0, 0));
+        rescuePanel.setTranslateY(-70);
+    }
+
+    private static Button rescueButton(String text, String colour) {
+        Button b = new Button(text);
+        String base = "-fx-background-color: rgba(0, 0, 0, 0.45); -fx-text-fill: " + colour + "; -fx-font-size: 13px; "
+                + "-fx-font-weight: bold; -fx-border-color: " + colour + "; -fx-border-width: 1; -fx-border-radius: 5; "
+                + "-fx-background-radius: 5; -fx-cursor: hand;";
+        b.setStyle(base);
+        b.setMinWidth(170);
+        b.setPadding(new Insets(8, 15, 8, 15));
+        b.setFocusTraversable(false);       // so Space/Enter can't press a rescue button by accident
+        b.setOnMouseEntered(e -> b.setStyle(base.replace("rgba(0, 0, 0, 0.45)", "rgba(60, 60, 60, 0.8)")));
+        b.setOnMouseExited(e -> b.setStyle(base));
+        return b;
+    }
+
+    private void handleRescueKey(javafx.scene.input.KeyEvent e) {
+        if (!connected) return;
+        var rescue = com.quadrofleet.service.RescueService.getInstance();
+        switch (e.getCode()) {
+            case F9 -> rescue.requestFromStation(com.quadrofleet.service.RescueService.Request.RTH, "F9 pressed");
+            case F10 -> rescue.requestFromStation(com.quadrofleet.service.RescueService.Request.HOLD, "F10 pressed");
+            case F12 -> rescue.takeControl();
+            default -> {
+                return;
+            }
+        }
+        e.consume();
     }
 
     private void handleDisconnect() {
@@ -233,6 +283,7 @@ public class App extends Application {
         currentImage = null; 
         
         rootLayout.getChildren().remove(disconnectBtn);
+        rootLayout.getChildren().remove(rescuePanel);
         if (!rootLayout.getChildren().contains(connectionLayer)) {
             rootLayout.getChildren().add(connectionLayer);
         }
@@ -261,6 +312,9 @@ public class App extends Application {
     rootLayout.getChildren().remove(connectionLayer);
     if (!rootLayout.getChildren().contains(disconnectBtn)) {
         rootLayout.getChildren().add(disconnectBtn);
+    }
+    if (rescuePanel != null && !rootLayout.getChildren().contains(rescuePanel)) {
+        rootLayout.getChildren().add(rescuePanel);
     }
 }
 
