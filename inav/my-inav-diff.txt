@@ -1,0 +1,227 @@
+Entering CLI Mode, type 'exit' to return, or 'help'
+
+# 
+# Building AutoComplete Cache ... Done!
+# 
+# diff all 
+
+# version
+# INAV/JHEF405PRO 8.0.0 Jan 31 2025 / 01:19:27 (ec2106af) 
+# GCC-13.2.1 20231009
+
+# start the command batch
+batch start
+
+# reset configuration to default settings
+defaults noreboot
+
+# resources
+
+# Timer overrides
+
+# Outputs [servo]
+
+# safehome
+
+# Fixed Wing Approach
+
+# geozone
+
+# geozone vertices
+
+# features
+feature GPS
+feature PWM_OUTPUT_ENABLE
+
+# beeper
+
+# blackbox
+blackbox -NAV_ACC
+blackbox NAV_POS
+blackbox NAV_PID
+blackbox MAG
+blackbox ACC
+blackbox ATTI
+blackbox RC_DATA
+blackbox RC_COMMAND
+blackbox MOTORS
+blackbox -GYRO_RAW
+blackbox -PEAKS_R
+blackbox -PEAKS_P
+blackbox -PEAKS_Y
+blackbox SERVOS
+
+# Receiver: Channel map
+
+# Ports
+serial 0 64 115200 115200 0 115200
+serial 1 2 115200 115200 0 115200
+
+# LEDs
+
+# LED color
+
+# LED mode_color
+
+# Modes [aux]
+aux 0 0 0 1800 2100
+aux 1 1 1 900 2100
+aux 2 3 1 1300 1700
+
+# Adjustments [adjrange]
+
+# Receiver rxrange
+
+# temp_sensor
+
+# Mission Control Waypoints [wp]
+#wp 0 invalid
+
+# OSD [osd_layout]
+
+# Programming: logic
+logic 0 1 -1 2 1 8 0 1700 0
+logic 1 1 0 22 0 0 0 0 0
+
+# Programming: global variables
+
+# Programming: PID controllers
+
+# OSD: custom elements
+
+# master
+set gyro_main_lpf_hz = 90
+set dynamic_gyro_notch_q = 250
+set dynamic_gyro_notch_min_hz = 60
+set dynamic_gyro_notch_mode = 3D
+set setpoint_kalman_q = 200
+set gyro_zero_y = -1
+set gyro_zero_z = 2
+set ins_gravity_cmss =  993.400
+set acc_hardware = ICM42605
+set acczero_x = 3
+set acczero_y = 1
+set acczero_z = -13
+set accgain_x = 4080
+set accgain_y = 4095
+set accgain_z = 4081
+set align_mag = CW270FLIP
+set mag_hardware = NONE
+set baro_hardware = DPS310
+set pitot_hardware = VIRTUAL
+set blackbox_rate_denom = 2
+set motor_pwm_protocol = DSHOT300
+set align_board_yaw = 900
+set applied_defaults = 6
+set gps_sbas_mode = AUTO
+set airmode_type = THROTTLE_THRESHOLD
+set nav_mc_althold_throttle = HOVER
+set nav_mc_manual_climb_rate = 120
+
+# control_profile
+control_profile 1
+
+set mc_p_pitch = 32
+set mc_i_pitch = 91
+set mc_d_pitch = 27
+set mc_cd_pitch = 116
+set mc_p_roll = 28
+set mc_i_roll = 78
+set mc_cd_roll = 100
+set mc_p_yaw = 38
+set mc_i_yaw = 82
+set mc_cd_yaw = 100
+set dterm_lpf_hz = 85
+set d_boost_min =  1.000
+set d_boost_max =  1.000
+set antigravity_gain =  2.000
+set antigravity_accelerator =  5.000
+set smith_predictor_delay =  1.768
+set thr_mid = 40
+set thr_expo = 85
+set tpa_rate = 20
+set tpa_breakpoint = 1200
+set rc_expo = 80
+set rc_yaw_expo = 80
+set roll_rate = 70
+set pitch_rate = 70
+set yaw_rate = 60
+set ez_enabled = ON
+set ez_filter_hz = 90
+set ez_axis_ratio = 116
+set ez_response = 71
+set ez_damping = 103
+set ez_stability = 105
+set ez_rate = 134
+set ez_expo = 118
+
+# control_profile
+control_profile 2
+
+set d_boost_min =  1.000
+set d_boost_max =  1.000
+set antigravity_gain =  2.000
+set antigravity_accelerator =  5.000
+set tpa_rate = 20
+set tpa_breakpoint = 1200
+
+# control_profile
+control_profile 3
+
+set d_boost_min =  1.000
+set d_boost_max =  1.000
+set antigravity_gain =  2.000
+set antigravity_accelerator =  5.000
+set tpa_rate = 20
+set tpa_breakpoint = 1200
+
+# mixer_profile
+mixer_profile 1
+
+set motor_direction_inverted = ON
+set model_preview_type = 3
+set motorstop_on_low = OFF
+
+# Mixer: motor mixer
+
+mmix reset
+
+mmix 0  1.000 -1.000  1.000 -1.000
+mmix 1  1.000 -1.000 -1.000  1.000
+mmix 2  1.000  1.000  1.000  1.000
+mmix 3  1.000  1.000 -1.000 -1.000
+
+# Mixer: servo mixer
+
+# mixer_profile
+mixer_profile 2
+
+
+# Mixer: motor mixer
+
+# Mixer: servo mixer
+
+# battery_profile
+battery_profile 1
+
+set battery_capacity = 650
+set battery_capacity_warning = 325
+set battery_capacity_critical = 162
+set failsafe_throttle = 1210
+set nav_mc_hover_thr = 1310
+
+# battery_profile
+battery_profile 2
+
+
+# battery_profile
+battery_profile 3
+
+
+# restore original profile selection
+control_profile 1
+mixer_profile 1
+battery_profile 1
+
+# save configuration
+save
