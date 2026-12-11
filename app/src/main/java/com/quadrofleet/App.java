@@ -269,6 +269,10 @@ public class App extends Application {
         String gstreamerPipeline = ConfigLoader.getInstance().getProperty("gstreamer.pipeline");
         if (gstreamerPipeline == null || gstreamerPipeline.isEmpty()) return;
 
+        // Start every session from "nothing received yet", not the last session's values
+        FlightConfigService.getInstance().flush();
+        HealthMonitor.resetVideoFrameAge();
+
         // Геймпад
         if (gamepadService == null) {
              gamepadService = new GamepadService();
@@ -457,6 +461,10 @@ public class App extends Application {
              gamepadService = null;
         }
         */
+
+        // Don't leave the last session's telemetry behind
+        FlightConfigService.getInstance().flush();
+        HealthMonitor.resetVideoFrameAge();
 
         System.out.println("All services stopped cleanly.");
     }
