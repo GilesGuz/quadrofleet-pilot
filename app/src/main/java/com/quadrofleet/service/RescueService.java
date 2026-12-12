@@ -46,6 +46,10 @@ public final class RescueService {
     private volatile String reason = "";
     private volatile long sinceNs;
     private volatile boolean lastLiveArmHigh;            // pilot's ARM switch, last live value
+    private volatile long lastArmChangeNs;               // when the pilot last moved the ARM switch
+    // Station is holding ARM low while the pilot's switch is (or may be) up. Cleared only by seeing the live
+    // switch low, so ARM can only rise again on a real flip by the pilot (audit C1).
+    private volatile boolean armHeldLow;
     private volatile String lastMessage = "";
     private volatile long lastMessageNs;
 
@@ -141,12 +145,74 @@ public final class RescueService {
 
     /** Called with every live controller frame, so an unknown armed state can fall back to the pilot's switch. */
     public void noteLiveFrame(double[] aux) {
-        lastLiveArmHigh = aux[armCh - 5] > 0.5;
+        boolean high = aux[armCh - 5] > 0.5;
+        if (high != lastLiveArmHigh || lastArmChangeNs == 0) lastArmChangeNs = System.nanoTime();
+        lastLiveArmHigh = high;
+    }
+
+    /** Forget everything that belonged to the previous station session (CONNECT / DISCONNECT, audit C2). */
+    public synchronized void resetSession() {
+        request = Request.NONE;
+        reason = "";
+        altHoldFallback = false;
+        disarmedSinceNs = 0;
+        lastLiveArmHigh = false;
+        lastArmChangeNs = 0;
+        armHeldLow = false;
+    }
+
+    /**
+     * First frame of a session, once the aircraft has said whether it is armed (or no telemetry came): if the
+     * aircraft is not armed and the pilot's switch is already up, hold ARM low until the switch is flipped, so
+     * connecting can't arm it.
+     */
+    public synchronized void startSession(boolean live, boolean pilotArmHigh) {
+        boolean armedNow = FlightConfigService.getInstance().getFlightStatus().getArmState() == FlightStatus.ArmState.ARMED;
+        armHeldLow = !armedNow && (!live || pilotArmHigh);
+    }
+
+    /**
+     * The last gate before ARM leaves the station: ARM may only rise on a real flip by the pilot, or while the
+     * aircraft itself reports armed (then a high ARM is no transition for it). Covers the automatic and manual
+     * hand-back after a rescue on a disarmed aircraft, a re-plugged controller with its switch up, and
+     * connecting with the switch up (audit C1).
+     */
+    public synchronized int gateArm(int armUs, boolean live, double liveArmSwitch) {
+        boolean pilotHigh = live && liveArmSwitch > 0.5;
+        if (live && !pilotHigh) armHeldLow = false;           // switch seen low: the next raise is a real flip
+        if (armUs > 1500) {
+            boolean aircraftArmed = FlightConfigService.getInstance().getFlightStatus().getArmState()
+                    == FlightStatus.ArmState.ARMED;
+            if (aircraftArmed || !armHeldLow) return armUs;
+            if (System.nanoTime() - lastGateMessageNs > 5_000_000_000L) {
+                lastGateMessageNs = System.nanoTime();
+                message("ARM held OFF: flip the ARM switch off and on to arm");
+            }
+            return 1000;
+        }
+        if (!live || pilotHigh) armHeldLow = true;            // station sending low against an up/unknown switch
+        return armUs;
+    }
+
+    private volatile long lastGateMessageNs;
+
+    public int armChannel() {
+        return armCh;
     }
 
     /** The armed state to act on: telemetry, else the last reported state, else the pilot's last ARM switch. */
     public FlightStatus.ArmState aircraftArmState() {
         FlightStatus s = FlightConfigService.getInstance().getFlightStatus();
+        // A report from before the pilot last moved the ARM switch can't confirm what happened after it (the
+        // aircraft reports its mode every ~200 ms): until a report at least 300 ms newer arrives, go by the
+        // switch (audit C3: armed just before the controller was lost must not read as disarmed).
+        long age = s.getFlightModeAgeMs();
+        if (lastArmChangeNs != 0) {
+            long reportNs = age < 0 ? Long.MIN_VALUE : System.nanoTime() - age * 1_000_000L;
+            if (reportNs == Long.MIN_VALUE || reportNs - lastArmChangeNs < 300_000_000L) {
+                return lastLiveArmHigh ? FlightStatus.ArmState.ARMED : FlightStatus.ArmState.DISARMED;
+            }
+        }
         FlightStatus.ArmState a = s.getArmState();
         if (a != FlightStatus.ArmState.UNKNOWN) return a;
         FlightStatus.ArmState last = s.getLastReportedArmState();
@@ -219,7 +285,11 @@ public final class RescueService {
         if (altHoldFallback || activeForMs() < 700 || !aircraftArmed()) return;
         String mode = s.getFlightMode();
         long age = s.getFlightModeAgeMs();
-        if (mode != null && age >= 0 && age < FlightStatus.MODE_STALE_MS && HAND_FLOWN.contains(mode)) {
+        // Only a report that arrived after the request (plus time for the switch to take effect) can show the
+        // aircraft refused it (audit H3).
+        long reportNs = age < 0 ? 0 : System.nanoTime() - age * 1_000_000L;
+        boolean afterRequest = age >= 0 && reportNs - sinceNs > 300_000_000L;
+        if (mode != null && afterRequest && age < FlightStatus.MODE_STALE_MS && HAND_FLOWN.contains(mode)) {
             altHoldFallback = true;
             message(request + " not possible yet (aircraft stayed in " + mode + "): ALT HOLD instead, RTH still requested");
         }

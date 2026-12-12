@@ -121,7 +121,9 @@ public class FrameSenderService {
      * CONNECT with no live controller, wait (up to 1.5 s) until the aircraft has said whether it is armed,
      * so a station restart can't send "disarm" to an aircraft in the air (review L4).
      */
-    private static int[] channelsToSend(long startNs) {
+    private boolean sessionStarted;
+
+    int[] channelsToSend(long startNs) {
         FlightConfig fc = FlightConfigService.getInstance().getFlightConfig();
         RescueService rescue = RescueService.getInstance();
         boolean live = GamepadService.controllerLive();
@@ -130,7 +132,14 @@ public class FrameSenderService {
         FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
         boolean armStateKnown = status.getArmState() != FlightStatus.ArmState.UNKNOWN
                 || status.getLastReportedArmState() != FlightStatus.ArmState.UNKNOWN;
-        if (!live && !rescue.active() && !armStateKnown && System.nanoTime() - startNs < 1_500_000_000L) return null;
+        if (!sessionStarted) {
+            // Send nothing until the aircraft has said whether it is armed: no guessing in either direction
+            // (audit C2). With a live controller give up after 3 s (no telemetry) and let the pilot fly; with no
+            // controller keep waiting, there is nothing safe to send for an aircraft in an unknown state.
+            if (!armStateKnown && (!live || System.nanoTime() - startNs < 3_000_000_000L)) return null;
+            sessionStarted = true;
+            rescue.startSession(live, live && aux[rescue.armChannel() - 5] > 0.5);
+        }
         if (!live && rescue.enabled() && !rescue.active() && rescue.aircraftArmed()) {
             rescue.controllerLost(GamepadService.everConnected() ? "controller lost" : "no controller");
         }
@@ -138,9 +147,13 @@ public class FrameSenderService {
         int[] auxUs = {convertToPwm(aux[0]), convertToPwm(aux[1]), convertToPwm(aux[2]), convertToPwm(aux[3])};
         if (rescue.active()) {
             rescue.observeAircraft();
-            sticks = rescue.rescueSticks();
-            auxUs = rescue.rescueAux(auxUs);
+            if (rescue.active()) {                       // may have just handed back: then use the live values
+                sticks = rescue.rescueSticks();
+                auxUs = rescue.rescueAux(auxUs);
+            }
         }
+        int a = rescue.armChannel() - 5;
+        auxUs[a] = rescue.gateArm(auxUs[a], live, aux[a]);
         return buildChannels(sticks, auxUs);
     }
 

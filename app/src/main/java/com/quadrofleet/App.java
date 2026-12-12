@@ -327,6 +327,7 @@ public class App extends Application {
         // Start every session from "nothing received yet", not the last session's values
         FlightConfigService.getInstance().flush();
         HealthMonitor.resetVideoFrameAge();
+        com.quadrofleet.service.RescueService.getInstance().resetSession();
 
         // Геймпад
         if (gamepadService == null) {
@@ -520,6 +521,7 @@ public class App extends Application {
         // Don't leave the last session's telemetry behind
         FlightConfigService.getInstance().flush();
         HealthMonitor.resetVideoFrameAge();
+        com.quadrofleet.service.RescueService.getInstance().resetSession();
 
         System.out.println("All services stopped cleanly.");
     }
