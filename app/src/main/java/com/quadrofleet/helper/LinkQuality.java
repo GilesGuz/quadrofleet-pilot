@@ -118,7 +118,13 @@ public final class LinkQuality {
         int link = 4;
         if (tlmGap >= 0) link = Math.min(link, gapBars(tlmGap, 150, 300, 600, 1500));
         if (vidGap >= 0) link = Math.min(link, gapBars(vidGap, 200, 400, 800, 1500));
-        boolean lost = tlmGap > 1500 || (tlmGap < 0 && vidGap > 1500);
+        long tlmNowMs, sinceTlm;
+        synchronized (LOCK) {
+            sinceTlm = telemetry.isEmpty() ? -1 : (now - telemetry.peekLast()) / 1_000_000L;
+        }
+        tlmNowMs = sinceTlm;
+        boolean lost = tlmNowMs > 1500;                  // lost NOW (not just a gap in the last 3 s)
+        boolean recovering = !lost && tlmGap > 1500;
 
         // the modem's view
         int radio = 4;
@@ -134,16 +140,19 @@ public final class LinkQuality {
             radioText = String.format(Locale.US, "LTE %d dBm  SINR %d", rsrp, sinr);
         }
 
-        int bars = (tlmGap < 0 && vidGap < 0 && !modemFresh) ? -1 : Math.min(link, radio);
+        // Video alone says nothing about telemetry or the control path: no bars until telemetry arrives.
+        int bars = tlmGap < 0 ? -1 : Math.min(link, radio);
         String linkText = tlmGap < 0 ? "" : String.format(Locale.US, "  gap %d ms", Math.max(tlmGap, Math.max(vidGap, 0)));
         String detail = radioText + linkText;
         return switch (bars) {
-            case -1 -> new Reading(0, "SIGNAL ?", "#AAAAAA", "no link data yet", false);
+            case -1 -> new Reading(0, "SIGNAL ?", "#AAAAAA", tlmGap < 0 && vidGap >= 0 ? "video only, no telemetry yet"
+                    : "no link data yet", false);
             case 4 -> new Reading(4, "SIGNAL GOOD", "#44FF44", detail, false);
             case 3 -> new Reading(3, "SIGNAL OK", "#A8F040", detail, false);
             case 2 -> new Reading(2, "SIGNAL FAIR", "#FFD700", detail, false);
             case 1 -> new Reading(1, "SIGNAL POOR", "#FF8C00", detail, false);
-            default -> new Reading(0, lost ? "LINK LOST" : "SIGNAL BAD", "#FF3030", detail, lost);
+            default -> new Reading(0, lost ? "LINK LOST" : recovering ? "LINK BACK (was lost)" : "SIGNAL BAD",
+                    lost ? "#FF3030" : "#FF8C00", detail, lost);
         };
     }
 
