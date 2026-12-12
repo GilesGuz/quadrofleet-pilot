@@ -56,8 +56,15 @@ public final class FlightModeDecoder {
             state = last == '!' ? ArmState.ARMING_BLOCKED : ArmState.DISARMED;
             mode = upper.substring(0, upper.length() - 1);
         }
+        // Only mode names Betaflight/INAV actually send say anything about arming; anything else ("NOFC",
+        // garbage, a firmware we don't know) is shown as text with the armed state unknown (audit H1).
+        if (!KNOWN_MODES.contains(mode)) return new Decoded(s, s, null);
         return new Decoded(s, displayName(mode), state);
     }
+
+    private static final java.util.Set<String> KNOWN_MODES = java.util.Set.of(
+            "ANGL", "ANGLE", "STAB", "HOR", "ACRO", "AIR", "RTH", "WRTH", "POSH", "PHFL", "ALTH", "PASS", "MANU", "LAND",
+            "AH", "HOLD", "WP", "CRUZ", "CRSH", "HRST", "ANGH");
 
     private static String displayName(String mode) {
         return switch (mode) {
