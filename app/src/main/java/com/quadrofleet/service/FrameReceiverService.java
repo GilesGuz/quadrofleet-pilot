@@ -113,7 +113,7 @@ public class FrameReceiverService {
     private void processFrame(CRSFFrame frame) {
         if (frame instanceof AttitudeFrame) {
             AttitudeFrame attitudeFrame = (AttitudeFrame) frame;
-            FlightConfigService.getInstance().getFlightStatus().setPitch(attitudeFrame.getPitch());
+            FlightConfigService.getInstance().getFlightStatus().setPitch(pitchDegrees(attitudeFrame));
             FlightConfigService.getInstance().getFlightStatus().setRoll(attitudeFrame.getRoll());
             FlightConfigService.getInstance().getFlightStatus().setYaw(attitudeFrame.getYaw());
             FlightConfigService.getInstance().getFlightStatus().setHeading(attitudeFrame.getYaw());
@@ -140,5 +140,16 @@ public class FrameReceiverService {
             FlightConfigService.getInstance().getFlightStatus().setAltitude(gpsFrame.getAltitude());
             FlightConfigService.getInstance().getFlightStatus().setSatellites(gpsFrame.getSatellites());
         }
+    }
+
+    /**
+     * Pitch in degrees. jcrsf 0.0.2's AttitudeFrame.getPitch() builds the value from bytes 3 and 5, and byte 5 is
+     * the high byte of roll, so the station's pitch picked up part of the roll angle. CRSF pitch is bytes 3-4
+     * (big-endian, radians x 10000), the same layout jcrsf uses correctly for roll (5-6).
+     */
+    static float pitchDegrees(AttitudeFrame f) {
+        byte[] r = f.getRawData();
+        short raw = (short) ((r[3] << 8) | (r[4] & 0xFF));
+        return (float) (raw / 10000.0 * 180.0 / Math.PI);
     }
 }
