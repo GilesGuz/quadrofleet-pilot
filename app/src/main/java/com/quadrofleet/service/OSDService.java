@@ -121,6 +121,12 @@ public class OSDService {
         FlightStatus status = FlightConfigService.getInstance().getFlightStatus();
         String mode = status.getFlightMode();
         if (mode == null) return null;
+        // A disarmed aircraft isn't returning home or holding anything, whatever the mode text says (Betaflight
+        // can show "RTH!" from the switch alone): no banner unless armed or last seen armed (audit H2).
+        FlightStatus.ArmState arm = status.getArmState();
+        if (arm == FlightStatus.ArmState.DISARMED || arm == FlightStatus.ArmState.ARMING_BLOCKED) return null;
+        if (arm == FlightStatus.ArmState.UNKNOWN && status.getLastReportedArmState() != FlightStatus.ArmState.ARMED
+                && !"FAILSAFE".equals(mode)) return null;
         boolean old = status.getFlightModeAgeMs() > FlightStatus.MODE_STALE_MS;
         String[] b = switch (mode) {
             case "FAILSAFE" -> new String[]{"FAILSAFE", "white", "#D01C1C"};
