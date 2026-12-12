@@ -33,6 +33,8 @@ public class GamepadService {
     private static volatile boolean everConnected;
     private static volatile long lastInputNs;            // last time a polled axis actually changed
     private static volatile boolean polledLive;          // attached and read at least once since connect
+    private static volatile long lastPollNs;             // last successful read of the device
+    private int openedInstanceId = -1;                   // SDL instance ID of the device we opened
     private final short[] lastPolled = new short[8];
     private boolean polledOnce;
 
@@ -42,7 +44,8 @@ public class GamepadService {
      * untouched controller is live: its switches and sticks are known.
      */
     public static boolean controllerLive() {
-        return connectedNow && polledLive;
+        // a read within the last 250 ms: a stalled poller must not leave an old "live" visible (audit H4)
+        return connectedNow && polledLive && System.nanoTime() - lastPollNs < 250_000_000L;
     }
 
     public static boolean controllerConnected() {
@@ -111,13 +114,16 @@ public class GamepadService {
                             sdlGameController = SDL_GameControllerOpen(evt.jdevice.which);
                             if (sdlGameController != null) {
                                 System.out.println("Gamepad connected: " + SDL_GameControllerName(sdlGameController));
+                                openedInstanceId = SDL_JoystickInstanceID(io.github.libsdl4j.api.gamecontroller.SdlGamecontroller
+                                        .SDL_GameControllerGetJoystick(sdlGameController)).intValue();
                                 setConnected(true);
                             }
                         }
                         break;
 
                     case SDL_CONTROLLERDEVICEREMOVED:
-                        if (sdlGameController != null) {
+                        // only our device: unplugging some other joystick must not look like losing the Pocket (H4)
+                        if (sdlGameController != null && evt.jdevice.which == openedInstanceId) {
                             System.out.println("Gamepad disconnected");
                             sdlGameController = null;
                             setConnected(false);
@@ -130,15 +136,14 @@ public class GamepadService {
                             sdlJoyStick = SDL_JoystickOpen(evt.jdevice.which);
                             if (sdlJoyStick != null) {
                                 System.out.println("Joystick connected: " + SDL_JoystickName(sdlJoyStick));
+                                openedInstanceId = SDL_JoystickInstanceID(sdlJoyStick).intValue();
                                 setConnected(true);
                             }
                         }
                         break;
 
                     case SDL_JOYDEVICEREMOVED:
-                        if (sdlJoyStick != null) {
-                            // Check if the removed device matches our open joystick
-                            // (In simple single-joystick scenarios, we just reset)
+                        if (sdlJoyStick != null && evt.jdevice.which == openedInstanceId) {
                             System.out.println("Joystick disconnected");
                             sdlJoyStick = null;
                             setConnected(false);
@@ -181,6 +186,10 @@ public class GamepadService {
     private void pollAxes(SDL_Joystick j) {
         if (j == null || !isControllerConnected || !SDL_JoystickGetAttached(j)) return;
         int n = Math.min(8, SDL_JoystickNumAxes(j));
+        if (n < 5) {                                     // no ARM channel (axis 4): not a usable controller
+            polledLive = false;
+            return;
+        }
         for (int axis = 0; axis < n; axis++) {
             short v = SDL_JoystickGetAxis(j, axis);
             if (!polledOnce || v != lastPolled[axis]) {
@@ -191,6 +200,7 @@ public class GamepadService {
         }
         polledOnce = true;
         polledLive = true;
+        lastPollNs = System.nanoTime();
     }
 
     private void updateAxis(int axis, short value) {
