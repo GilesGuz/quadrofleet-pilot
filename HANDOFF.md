@@ -70,6 +70,17 @@ POS HOLD on AUX2 high (`aux 3 11 1 1700 2100`), `nav_mc_althold_throttle = MID_S
 | b235f18 | Rescue falls back to ALT HOLD when the aircraft refuses RTH / POS HOLD (no GPS heading yet) |
 | f823e85 | Rescue buttons moved to the left middle (they covered the battery/link text) |
 | 4370907 | Rescue: an attached controller is live without being moved; a rescue ends by itself once the aircraft is disarmed 2 s with a controller connected |
+| fe399ad | Audit H1: unknown mode text = arm state unknown (was ARMED) |
+| 764de0e | Audit H2: mode banner only while armed |
+| 06f84ff | Pitch decoded from CRSF bytes 3-4 (jcrsf mixed in roll). Generic, fine on its own |
+| 631e68e | **Audit C1/C2/C3/H3 (rescue): ARM can only rise on a real pilot flip** (auto/manual hand-back, connecting with the switch up); rescue state reset per session; nothing sent until the arm state is known; a report older than the last ARM switch change is ignored; ALT HOLD fallback needs a post-request report |
+| a883993 | Audit H4: controller removal matched by SDL instance ID; live = read within 250 ms and has an ARM axis |
+| 090fd5e | Gauge: LINK LOST only while lost, then LINK BACK (was lost); video alone shows SIGNAL ? |
+
+Rescue commits (c63c4cd, b235f18, f823e85, 4370907, 631e68e) go together or not at all; a883993 needs
+4370907. The rest stand alone. Replay test for the audit cases: `tools/AuditReplay.java` (runs the real
+station classes with a fake controller and fake mode reports; all 13 checks pass). On INAV SITL: switch held
+up + HOLD clicked + auto hand-back stayed disarmed; armed only after the switch went off and on.
 
 Before c63c4cd goes to a real quad: map `rescue.*` in application.properties to that quad's switches
 (defaults: ARM CH5, HOLD CH6 = 2000, RTH CH7 = 2000, throttle 1500), and give the quad RTH/POS HOLD on those
@@ -99,6 +110,8 @@ channels. Test the buttons and an unplug on the bench with props off.
 8. Windows check of the new station UI: the RTH / HOLD / TAKE CONTROL buttons and F9/F10/F12 were tested
    through the code path, not clicked on Windows yet.
 9. "Try to break it" round in the sim: findings are appended below.
+10. Owner, Monday: stopwatch glass-to-glass latency test (good vs bad signal) before any video changes.
+11. Still waiting: the sim's `i` line (rate / worst gap) on Windows after the timing fix a888b96.
 
 **Start order on the PC:** INAV SITL, then the station (CONNECT), then the simulator (see INAV.md).
 
