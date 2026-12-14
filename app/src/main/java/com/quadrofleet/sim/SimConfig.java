@@ -38,6 +38,7 @@ final class SimConfig {
     boolean inav = false;         // fly INAV SITL through its MSP simulator interface
     String inavHost = "127.0.0.1";
     String inavDiff = null;
+    boolean paceSpin = true;                               // --pace sleep: no busy-wait, normal thread priority
     int inavHz = Integer.getInteger("sim.inavHz", 500);   // --inav-hz: INAV sensor/motor exchange rate
     String bridgeMode = "masina"; // --bridge masina|stop|hold: what the simulated SSC30KQ does on link loss
     String airframeName = null;   // --airframe; default per mode (generic for Betaflight, micro25 for INAV)
@@ -80,6 +81,11 @@ final class SimConfig {
                 case "--inav" -> c.inav = true;
                 case "--airframe" -> c.airframeName = next(args, ++i, a);
                 case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
+                case "--pace" -> {
+                    String v = i + 1 < args.length ? args[++i] : "";
+                    if (!v.equals("spin") && !v.equals("sleep")) throw new IllegalArgumentException("--pace spin|sleep");
+                    c.paceSpin = v.equals("spin");
+                }
                 case "--bridge" -> {
                     c.bridgeMode = next(args, ++i, a).toLowerCase(java.util.Locale.ROOT);
                     if (!c.bridgeMode.matches("masina|stop|hold"))
@@ -151,6 +157,7 @@ final class SimConfig {
                   --bridge <mode>         what the simulated SSC30KQ does when the station goes quiet: masina
                                           (its firmware today: built-in frames), stop (goes silent, so the
                                           FC's own failsafe runs), hold (repeats the last frame)
+                  --pace sleep            old timing: plain sleeps, normal priority (compare with the default, spin)
                   --inav-hz <n>           how often INAV gets sensor data (default 500; 250 if your PC can't keep
                                           up: the "i" command shows the rate and the worst gap)
                   --airframe <name>       physics: micro25 (the 2.5", default with --inav) or generic (350 g,

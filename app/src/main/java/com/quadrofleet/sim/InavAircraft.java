@@ -105,13 +105,15 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     InavAircraft(SimConfig cfg, Consumer<String> say) throws SocketException {
         this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah, cfg.airframe(Airframe.MICRO25));
         this.cycleNs = (long) (1e9 / Math.max(50, Math.min(1000, cfg.inavHz)));
-        Pace.init();
+        Pace.init(cfg.paceSpin);
+        if (!cfg.paceSpin) physics.normalPriority();
         this.host = cfg.inavHost;
         this.say = say;
         mspThread = new Thread(this::mspLoop, "sim-inav-msp");
         rxThread = new Thread(this::rxLoop, "sim-inav-rx");
         mspThread.setDaemon(true);
-        mspThread.setPriority(Thread.MAX_PRIORITY);     // its timing is what INAV's control loop sees
+        if (cfg.paceSpin) mspThread.setPriority(Thread.MAX_PRIORITY);   // its timing is what INAV's loop sees
+        say.accept("timing: " + (cfg.paceSpin ? "spin (default)" : "sleep (--pace sleep)") + ", " + cfg.inavHz + " Hz");
         rxThread.setDaemon(true);
     }
 

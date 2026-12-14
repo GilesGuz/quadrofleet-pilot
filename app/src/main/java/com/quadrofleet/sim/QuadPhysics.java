@@ -129,6 +129,11 @@ final class QuadPhysics implements AutoCloseable {
         motorThread.setDaemon(true);
     }
 
+    /** --pace sleep: the physics thread at normal priority, as before the Windows timing change. */
+    void normalPriority() {
+        stepThread.setPriority(Thread.NORM_PRIORITY);
+    }
+
     void start() {
         if (motorSocket != null) motorThread.start();
         stepThread.start();

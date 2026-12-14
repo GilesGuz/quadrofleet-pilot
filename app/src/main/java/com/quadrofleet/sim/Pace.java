@@ -30,8 +30,10 @@ final class Pace {
         }
     }
 
-    static void init() {
-        // runs the static block
+    static volatile boolean spin = true;
+
+    static void init(boolean spinWait) {
+        spin = spinWait;
     }
 
     /** Returns at (or just after) System.nanoTime() == deadline. */
@@ -39,6 +41,10 @@ final class Pace {
         while (true) {
             long r = deadline - System.nanoTime();
             if (r <= 0) return;
+            if (!spin) {
+                LockSupport.parkNanos(r);
+                return;
+            }
             if (r > 2_500_000L) LockSupport.parkNanos(r - 2_000_000L);
             else Thread.onSpinWait();
         }
