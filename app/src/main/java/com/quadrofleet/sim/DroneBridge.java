@@ -70,6 +70,11 @@ final class DroneBridge implements AutoCloseable {
     private int[] fsFrame = FAILSAFE_US.clone();
     private boolean elrsSwitched;
     private long gpioCalls;
+    // The real camera starts its link-loss frames from boot, before any station exists; in the sim that only
+    // makes the start order fragile (ARM + POS HOLD reach INAV before the station does). So the sim's camera
+    // stays silent until it has heard the station once, unless --camera-boot-frames asks for the real thing.
+    static volatile boolean bootFrames;
+    private boolean heardStation;
 
     DroneBridge(Consumer<int[]> fc, Consumer<String> say) {
         this.fc = fc;
@@ -108,11 +113,12 @@ final class DroneBridge implements AutoCloseable {
                     case MASINA -> {
                         State before = state;
                         if (latest != null) {
+                            heardStation = true;
                             current = latest;
                             latest = null;
                             lastRxWallMs = wallMs();
                             state = State.PILOT;
-                        } else {
+                        } else if (heardStation || bootFrames) {
                             long elapsed = wallMs() - lastRxWallMs;
                             if (elapsed >= LOCAL_MS) {
                                 gpioCalls++;                 // system("gpio clear N") every pass

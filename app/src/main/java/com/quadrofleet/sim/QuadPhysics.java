@@ -131,12 +131,15 @@ final class QuadPhysics implements AutoCloseable {
 
     /** --pace sleep: the physics thread at normal priority, as before the Windows timing change. */
     void normalPriority() {
-        stepThread.setPriority(Thread.NORM_PRIORITY);
+        stepThread.setPriority(Thread.NORM_PRIORITY);   // Betaflight mode only now; INAV has no physics thread
     }
 
     void start() {
         if (motorSocket != null) motorThread.start();
-        stepThread.start();
+        // INAV: no physics thread. The INAV link loop runs the due 1 ms steps itself just before each sensor
+        // read (catchUp), so there is no second thread waking every millisecond or contending for the lock.
+        // While INAV is disconnected (e.g. restarting after a config load) the quad simply pauses.
+        if (stateSocket != null) stepThread.start();
     }
 
     /** Motor commands 0..1 in Betaflight/INAV QUADX order, from a flight controller that is not on UDP. */

@@ -45,7 +45,9 @@ final class Pace {
                 LockSupport.parkNanos(r);
                 return;
             }
-            if (r > 2_500_000L) LockSupport.parkNanos(r - 2_000_000L);
+            // with the 1 ms Windows timer a park ends within ~1 ms, so only the last 1 ms is spun (at 500 Hz the
+            // old 2.5 ms window was longer than the 2 ms cycle and the thread never slept: a full core)
+            if (r > 1_200_000L) LockSupport.parkNanos(r - 1_000_000L);
             else Thread.onSpinWait();
         }
     }

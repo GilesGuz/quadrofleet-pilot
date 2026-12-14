@@ -47,7 +47,7 @@ returns until the sticks move. Needs a camera firmware change once the real firm
 - Betaflight SITL (WSL) and **INAV SITL (Windows, from the INAV Configurator's SITL tab, no simulator,
   serial receiver OFF)** in the loop. `run-sim-inav.bat` loads `inav/my-inav-diff.txt` (sensor chips and
   serial ports adapted only) plus `inav/my-extra-settings.txt` every start. INAV link: MSP_SIMULATOR on
-  tcp 5761 at 500 Hz, CRSF on tcp 5762 (UART3), Configurator on 5760.
+  tcp 5761 at 250 Hz (500 overloaded the owner's 4-core PC on Dec 14), CRSF on tcp 5762 (UART3), Configurator on 5760.
 - 2.5" airframe model (`--airframe micro25`, default for INAV; `--mass <g>`, `--hover <us>`): hovers at 1310
   at mid charge, thrust follows pack voltage, ~5 A hover, top heavy. `wind <m/s> [from] [gusts]`.
 - SSC30KQ emulation: `bridge masina|stop|hold`, `--bridge stop` at start, `frame` to try other link-loss

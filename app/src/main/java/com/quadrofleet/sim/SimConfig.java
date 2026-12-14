@@ -38,8 +38,8 @@ final class SimConfig {
     boolean inav = false;         // fly INAV SITL through its MSP simulator interface
     String inavHost = "127.0.0.1";
     String inavDiff = null;
-    boolean paceSpin = true;                               // --pace sleep: no busy-wait, normal thread priority
-    int inavHz = Integer.getInteger("sim.inavHz", 500);   // --inav-hz: INAV sensor/motor exchange rate
+    boolean paceSpin = false;                               // --pace sleep: no busy-wait, normal thread priority
+    int inavHz = Integer.getInteger("sim.inavHz", 250);   // --inav-hz: INAV sensor/motor exchange rate
     String bridgeMode = "masina"; // --bridge masina|stop|hold: what the simulated SSC30KQ does on link loss
     String airframeName = null;   // --airframe; default per mode (generic for Betaflight, micro25 for INAV)
     double massKg = 0;            // --mass, overrides the airframe's (hover throttle kept)
@@ -81,6 +81,7 @@ final class SimConfig {
                 case "--inav" -> c.inav = true;
                 case "--airframe" -> c.airframeName = next(args, ++i, a);
                 case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
+                case "--camera-boot-frames" -> DroneBridge.bootFrames = true;
                 case "--pace" -> {
                     String v = i + 1 < args.length ? args[++i] : "";
                     if (!v.equals("spin") && !v.equals("sleep")) throw new IllegalArgumentException("--pace spin|sleep");
@@ -157,9 +158,12 @@ final class SimConfig {
                   --bridge <mode>         what the simulated SSC30KQ does when the station goes quiet: masina
                                           (its firmware today: built-in frames), stop (goes silent, so the
                                           FC's own failsafe runs), hold (repeats the last frame)
-                  --pace sleep            old timing: plain sleeps, normal priority (compare with the default, spin)
-                  --inav-hz <n>           how often INAV gets sensor data (default 500; 250 if your PC can't keep
-                                          up: the "i" command shows the rate and the worst gap)
+                  --pace spin             busy-wait timing at high priority (default sleep; spin starved SITL on
+                                          a busy Windows PC)
+                  --camera-boot-frames    the emulated camera sends its link-loss frames from start-up, like the
+                                          real one (default: silent until the station has been heard once)
+                  --inav-hz <n>           how often INAV gets sensor data (default 250; 500 only if "i" shows
+                                          it keeping up: rate near 500, worst gap a few ms)
                   --airframe <name>       physics: micro25 (the 2.5", default with --inav) or generic (350 g,
                                           default with --betaflight)
                   --mass <g>              all-up weight, e.g. --mass 268 (thrust is re-calibrated so the quad
