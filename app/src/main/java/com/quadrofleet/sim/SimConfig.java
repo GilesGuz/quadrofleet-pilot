@@ -82,6 +82,7 @@ final class SimConfig {
                 case "--airframe" -> c.airframeName = next(args, ++i, a);
                 case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
                 case "--camera-boot-frames" -> DroneBridge.bootFrames = true;
+                case "--no-sitl-priority" -> SitlPriority.enabled = false;
                 case "--pace" -> {
                     String v = i + 1 < args.length ? args[++i] : "";
                     if (!v.equals("spin") && !v.equals("sleep")) throw new IllegalArgumentException("--pace spin|sleep");
@@ -160,6 +161,8 @@ final class SimConfig {
                                           FC's own failsafe runs), hold (repeats the last frame)
                   --pace spin             busy-wait timing at high priority (default sleep; spin starved SITL on
                                           a busy Windows PC)
+                  --no-sitl-priority      don't raise inav_SITL.exe to High priority on Windows (default: raise it
+                                          at every connect; at normal priority it stalls on a busy 4-core PC)
                   --camera-boot-frames    the emulated camera sends its link-loss frames from start-up, like the
                                           real one (default: silent until the station has been heard once)
                   --inav-hz <n>           how often INAV gets sensor data (default 250; 500 only if "i" shows

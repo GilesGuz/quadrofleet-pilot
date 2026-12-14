@@ -129,6 +129,8 @@ and RTH tests.
   of ms: close what you can, or try `--airframe generic` (heavier, more forgiving). `--inav-hz 500` only if
   `i` shows it keeping up. The emulated camera stays silent until it hears the station
   (`--camera-boot-frames` for the real camera's start-up behaviour), so the start order no longer matters.
+  On Windows the sim raises `inav_SITL.exe` to High priority at every connect (`--no-sitl-priority` to skip):
+  SITL never sleeps and uses 2+ cores; at normal priority on a 4-core PC it stalls 20-130 ms at a time.
   On this test machine, saturating the CPU gave 247 Hz with 40 ms gaps and a +-160 deg/s pitch wobble.
 - **Sensor rate:** INAV gets sensor data 500 times a second over the simulator link (a real FC reads its gyro
   thousands of times a second). At 250 a second the light 2.5" model wobbled at about 4.6 Hz after hard manoeuvres;

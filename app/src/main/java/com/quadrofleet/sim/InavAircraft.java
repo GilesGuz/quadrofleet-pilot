@@ -353,6 +353,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 mspConnected = true;
                 lastError = "";
                 say.accept("INAV connected (" + host + ":" + MSP_PORT + ", motors " + (propsOut ? "props out" : "props in") + ")");
+                String prio = SitlPriority.raise(host);
+                if (prio != null) say.accept(prio);
                 waitForBootCalibration(msp);
                 runCycles(msp);
             } catch (IOException e) {
