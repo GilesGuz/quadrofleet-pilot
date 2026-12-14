@@ -28,6 +28,8 @@ final class SitlPriority {
         int GetPriorityClass(Pointer process);
 
         boolean CloseHandle(Pointer handle);
+
+        boolean SetProcessAffinityMask(Pointer process, long mask);   // DWORD_PTR: 64-bit Java only
     }
 
     private static final int PROCESS_SET_INFORMATION = 0x0200;
@@ -49,11 +51,20 @@ final class SitlPriority {
             Pointer h = k.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, (int) pid);
             if (h == null) return "SITL priority: cannot open PID " + pid + " (set it to High in Task Manager)";
             try {
-                if (k.GetPriorityClass(h) == HIGH_PRIORITY_CLASS) return null;   // already (e.g. Task Manager)
-                boolean ok = k.SetPriorityClass(h, HIGH_PRIORITY_CLASS);
+                if (pid == lastPid) return null;
                 lastPid = pid;
-                return ok ? "SITL priority: inav_SITL.exe (PID " + pid + ") set to High"
-                        : "SITL priority: Windows refused for PID " + pid + " (set it to High in Task Manager)";
+                boolean ok = k.GetPriorityClass(h) == HIGH_PRIORITY_CLASS || k.SetPriorityClass(h, HIGH_PRIORITY_CLASS);
+                // The Windows build burns 2+ cores; keep it on the upper half of the CPUs so the station, the
+                // sim and video always have the lower half (and can't take SITL's cores either).
+                int n = Runtime.getRuntime().availableProcessors();
+                String aff = "";
+                if (n >= 4 && n <= 64) {
+                    long mask = 0;
+                    for (int c = n / 2; c < n; c++) mask |= 1L << c;
+                    aff = k.SetProcessAffinityMask(h, mask) ? ", CPUs " + (n / 2) + "-" + (n - 1) : ", affinity refused";
+                }
+                return ok ? "SITL priority: inav_SITL.exe (PID " + pid + ") set to High" + aff
+                        : "SITL priority: Windows refused for PID " + pid + aff + " (set it to High in Task Manager)";
             } finally {
                 k.CloseHandle(h);
             }
