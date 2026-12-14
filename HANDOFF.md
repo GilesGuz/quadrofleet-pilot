@@ -48,7 +48,10 @@ returns until the sticks move. Needs a camera firmware change once the real firm
   serial receiver OFF)** in the loop. `run-sim-inav.bat` loads `inav/my-inav-diff.txt` (sensor chips and
   serial ports adapted only) plus `inav/my-extra-settings.txt` every start. INAV link: MSP_SIMULATOR on
   tcp 5761 at 250 Hz (500 overloaded the owner's 4-core PC on Dec 14), CRSF on tcp 5762 (UART3), Configurator on 5760.
-- 2.5" airframe model (`--airframe micro25`, default for INAV; `--mass <g>`, `--hover <us>`): hovers at 1310
+- INAV default = "interop" mode (generic quad, own physics thread, 250 Hz, SITL raised to High on Windows,
+  link rides through SITL stalls up to 2.5 s); `--dynamics` = 2.5" model, physics in the INAV loop.
+  The owner's 4-core PC can't run the Windows SITL (2+ cores by itself) smoothly in --dynamics; WSL SITL later.
+- 2.5" airframe model (`--airframe micro25`, used by --dynamics; `--mass <g>`, `--hover <us>`): hovers at 1310
   at mid charge, thrust follows pack voltage, ~5 A hover, top heavy. `wind <m/s> [from] [gusts]`.
 - SSC30KQ emulation: `bridge masina|stop|hold`, `--bridge stop` at start, `frame` to try other link-loss
   frames. Link: `sig good|ok|meh|bad|dead`, `tour`, `ho`, `ho fail`, `h <s>`, `l`, `d`, `j`.

@@ -125,7 +125,9 @@ and RTH tests.
 - **Steady timing matters.** INAV only gets fresh gyro data when the simulator sends it. If the PC stalls the
   simulator (other busy programs, Windows timers), INAV flies on old data and the quad jitters or wobbles,
   much like a real quad with a far too slow gyro. Type `i` + Enter: the `inav` line shows the rate and the worst
-  gap in the last second. About 250 Hz (the default) with gaps under ~6 ms is good. If the gaps are tens
+  gap in the last second. Default mode is "interop" (generic quad, physics on its own thread: robust on a
+  busy PC, for testing controller / station / camera / FC together). `--dynamics` flies the 2.5" model with
+  the physics stepped inside the INAV loop: closer to the real quad, but it needs CPU to spare. About 250 Hz (the default) with gaps under ~6 ms is good. If the gaps are tens
   of ms: close what you can, or try `--airframe generic` (heavier, more forgiving). `--inav-hz 500` only if
   `i` shows it keeping up. The emulated camera stays silent until it hears the station
   (`--camera-boot-frames` for the real camera's start-up behaviour), so the start order no longer matters.

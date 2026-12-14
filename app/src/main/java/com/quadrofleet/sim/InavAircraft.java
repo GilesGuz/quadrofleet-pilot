@@ -103,7 +103,9 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private volatile List<String> pendingConfig;  // CLI lines applied over the MSP port at the next connect
 
     InavAircraft(SimConfig cfg, Consumer<String> say) throws SocketException {
-        this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah, cfg.airframe(Airframe.MICRO25));
+        this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah,
+                cfg.airframe(cfg.dynamics ? Airframe.MICRO25 : Airframe.GENERIC));
+        this.physics.inlineStepping = cfg.dynamics;
         this.cycleNs = (long) (1e9 / Math.max(50, Math.min(1000, cfg.inavHz)));
         Pace.init(cfg.paceSpin);
         if (!cfg.paceSpin) physics.normalPriority();
@@ -113,7 +115,9 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
         rxThread = new Thread(this::rxLoop, "sim-inav-rx");
         mspThread.setDaemon(true);
         if (cfg.paceSpin) mspThread.setPriority(Thread.MAX_PRIORITY);   // its timing is what INAV's loop sees
-        say.accept("timing: " + (cfg.paceSpin ? "spin (default)" : "sleep (--pace sleep)") + ", " + cfg.inavHz + " Hz");
+        say.accept("INAV mode: " + (cfg.dynamics ? "--dynamics (2.5\" model, physics in the INAV loop)"
+                : "interop (generic quad, own physics thread; --dynamics for the 2.5\" model)")
+                + ", " + cfg.inavHz + " Hz, " + (cfg.paceSpin ? "spin" : "sleep") + " timing");
         rxThread.setDaemon(true);
     }
 
@@ -331,7 +335,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress(host, MSP_PORT), 1000);
                 s.setTcpNoDelay(true);
-                s.setSoTimeout(1000);
+                s.setSoTimeout(3000);
                 Msp msp = new Msp(s.getInputStream(), s.getOutputStream());
                 List<String> cfg = pendingConfig;
                 if (cfg != null) {
@@ -351,6 +355,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 byte[] eas = msp.request(MSP2_COMMON_SETTING, "nav_extra_arming_safety\0".getBytes(StandardCharsets.US_ASCII));
                 extraArmingSafety = eas == null || eas.length == 0 || eas[0] != 0;
                 mspConnected = true;
+                physics.fcLinkUp = true;
                 lastError = "";
                 say.accept("INAV connected (" + host + ":" + MSP_PORT + ", motors " + (propsOut ? "props out" : "props in") + ")");
                 String prio = SitlPriority.raise(host);
@@ -360,8 +365,9 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             } catch (IOException e) {
                 lastError = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
             } finally {
-                if (mspConnected) say.accept("INAV disconnected");
+                if (mspConnected) say.accept("INAV disconnected" + (lastError.isEmpty() ? "" : " (" + lastError + ")"));
                 mspConnected = false;
+                physics.fcLinkUp = false;
                 armed = false;
             }
             sleep(1000);
@@ -602,7 +608,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             f[f.length - 1] = crc8(f, 3, f.length - 1);
             out.write(f);
             out.flush();
-            long deadline = System.nanoTime() + 500_000_000L;
+            // ride through SITL stalls (a busy Windows PC) instead of dropping the link and re-handshaking
+            long deadline = System.nanoTime() + 2_500_000_000L;
             while (System.nanoTime() < deadline) {
                 int c = in.read();
                 if (c < 0) throw new IOException("closed");

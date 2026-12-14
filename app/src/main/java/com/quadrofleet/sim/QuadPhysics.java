@@ -139,7 +139,7 @@ final class QuadPhysics implements AutoCloseable {
         // INAV: no physics thread. The INAV link loop runs the due 1 ms steps itself just before each sensor
         // read (catchUp), so there is no second thread waking every millisecond or contending for the lock.
         // While INAV is disconnected (e.g. restarting after a config load) the quad simply pauses.
-        if (stateSocket != null) stepThread.start();
+        if (stateSocket != null || !inlineStepping) stepThread.start();
     }
 
     /** Motor commands 0..1 in Betaflight/INAV QUADX order, from a flight controller that is not on UDP. */
@@ -162,8 +162,16 @@ final class QuadPhysics implements AutoCloseable {
                    double vN, double vE, double vD, double pressurePa, double volts) {
     }
 
+    /**
+     * INAV only. false (default): the physics runs on its own 1 ms thread, as on Friday Dec 11 morning; robust
+     * on a busy PC (the quad keeps moving smoothly even when INAV stalls). true (--dynamics): the INAV loop
+     * steps the physics just before each sensor read, so INAV always sees current data; more faithful, but
+     * on a starved PC every INAV stall becomes a jump.
+     */
+    volatile boolean inlineStepping;
+
     synchronized Sensors sensors() {
-        if (stateSocket == null) catchUp();
+        if (stateSocket == null && inlineStepping) catchUp();
         double w = q[0], x = q[1], y = q[2], z = q[3];
         double roll = Math.toDegrees(Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)));
         double pitch = Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))));
@@ -259,7 +267,7 @@ final class QuadPhysics implements AutoCloseable {
     }
 
     private void stepLoop() {
-        if (stateSocket == null) {                       // INAV: the link loop calls catchUp() too
+        if (stateSocket == null && inlineStepping) {     // (not started in this mode; kept for clarity)
             while (running) {
                 catchUp();
                 LockSupport.parkNanos(1_000_000L);
@@ -293,7 +301,13 @@ final class QuadPhysics implements AutoCloseable {
     }
 
     /** One 1 ms step. Returns the accelerometer reading (specific force, FRD). */
+    /** INAV: the MSP link is up (set by InavAircraft). A silent FC on a live link is stalled, not gone. */
+    volatile boolean fcLinkUp;
+
     private synchronized double[] step() {
+        if (stateSocket == null && fcLinkUp && motorPackets > 0 && !betaflightAlive()) {
+            return lastAcc.clone();                      // INAV stalled mid-flight: freeze, don't teleport
+        }
         if (!betaflightAlive()) {
             // No Betaflight: wait on the pad. SITL takes its GPS origin from the first packet it gets after
             // starting, so this must be the takeoff point.

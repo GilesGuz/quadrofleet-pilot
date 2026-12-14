@@ -38,10 +38,11 @@ final class SimConfig {
     boolean inav = false;         // fly INAV SITL through its MSP simulator interface
     String inavHost = "127.0.0.1";
     String inavDiff = null;
-    boolean paceSpin = false;                               // --pace sleep: no busy-wait, normal thread priority
+    boolean paceSpin = false;
+    boolean dynamics = false;     // --dynamics: 2.5" model + physics stepped inside the INAV loop                               // --pace sleep: no busy-wait, normal thread priority
     int inavHz = Integer.getInteger("sim.inavHz", 250);   // --inav-hz: INAV sensor/motor exchange rate
     String bridgeMode = "masina"; // --bridge masina|stop|hold: what the simulated SSC30KQ does on link loss
-    String airframeName = null;   // --airframe; default per mode (generic for Betaflight, micro25 for INAV)
+    String airframeName = null;   // --airframe; default generic (INAV --dynamics: micro25)
     double massKg = 0;            // --mass, overrides the airframe's (hover throttle kept)
     int hoverUs = 0;              // --hover, the throttle (us) the quad hovers at       // the quad's INAV "diff all", applied to SITL at connect (see InavConfig)
 
@@ -82,6 +83,7 @@ final class SimConfig {
                 case "--airframe" -> c.airframeName = next(args, ++i, a);
                 case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
                 case "--camera-boot-frames" -> DroneBridge.bootFrames = true;
+                case "--dynamics" -> c.dynamics = true;
                 case "--no-sitl-priority" -> SitlPriority.enabled = false;
                 case "--pace" -> {
                     String v = i + 1 < args.length ? args[++i] : "";
@@ -163,6 +165,10 @@ final class SimConfig {
                                           a busy Windows PC)
                   --no-sitl-priority      don't raise inav_SITL.exe to High priority on Windows (default: raise it
                                           at every connect; at normal priority it stalls on a busy 4-core PC)
+                  --dynamics              INAV: fly the 2.5" model with physics stepped inside the INAV loop
+                                          (more like the real quad, needs a PC with CPU to spare). Default:
+                                          generic quad, own physics thread: robust, for testing how the
+                                          controller, station, camera and FC work together
                   --camera-boot-frames    the emulated camera sends its link-loss frames from start-up, like the
                                           real one (default: silent until the station has been heard once)
                   --inav-hz <n>           how often INAV gets sensor data (default 250; 500 only if "i" shows
