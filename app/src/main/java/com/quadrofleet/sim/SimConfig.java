@@ -39,7 +39,8 @@ final class SimConfig {
     String inavHost = "127.0.0.1";
     String inavDiff = null;
     boolean paceSpin = false;
-    boolean dynamics = false;     // --dynamics: 2.5" model + physics stepped inside the INAV loop                               // --pace sleep: no busy-wait, normal thread priority
+    boolean dynamics = false;
+    String physicsMode = "lockstep";   // interop only: lockstep (default) | thread (Friday-morning behaviour)     // --dynamics: 2.5" model + physics stepped inside the INAV loop                               // --pace sleep: no busy-wait, normal thread priority
     int inavHz = Integer.getInteger("sim.inavHz", 250);   // --inav-hz: INAV sensor/motor exchange rate
     String bridgeMode = "masina"; // --bridge masina|stop|hold: what the simulated SSC30KQ does on link loss
     String airframeName = null;   // --airframe; default generic (INAV --dynamics: micro25)
@@ -84,6 +85,7 @@ final class SimConfig {
                 case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
                 case "--camera-boot-frames" -> DroneBridge.bootFrames = true;
                 case "--dynamics" -> c.dynamics = true;
+                case "--physics" -> c.physicsMode = next(args, ++i, a);
                 case "--no-sitl-priority" -> SitlPriority.enabled = false;
                 case "--pace" -> {
                     String v = i + 1 < args.length ? args[++i] : "";

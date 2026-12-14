@@ -107,6 +107,9 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 cfg.airframe(cfg.dynamics ? Airframe.MICRO25 : Airframe.GENERIC));
         this.physics.inlineStepping = cfg.dynamics;
         this.cycleNs = (long) (1e9 / Math.max(50, Math.min(1000, cfg.inavHz)));
+        if (!cfg.dynamics && !"thread".equals(cfg.physicsMode)) {
+            this.physics.lockstepSteps = (int) Math.max(1, Math.round(cycleNs / 1e6));   // 4 at 250 Hz
+        }
         Pace.init(cfg.paceSpin);
         if (!cfg.paceSpin) physics.normalPriority();
         this.host = cfg.inavHost;
@@ -116,7 +119,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
         mspThread.setDaemon(true);
         if (cfg.paceSpin) mspThread.setPriority(Thread.MAX_PRIORITY);   // its timing is what INAV's loop sees
         say.accept("INAV mode: " + (cfg.dynamics ? "--dynamics (2.5\" model, physics in the INAV loop)"
-                : "interop (generic quad, own physics thread; --dynamics for the 2.5\" model)")
+                : physics.lockstepSteps > 0 ? "interop (generic quad, lockstep: the world waits for INAV; --dynamics for the 2.5\" model)"
+                : "interop (generic quad, own physics thread)")
                 + ", " + cfg.inavHz + " Hz, " + (cfg.paceSpin ? "spin" : "sleep") + " timing");
         rxThread.setDaemon(true);
     }
@@ -399,6 +403,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             long now = System.nanoTime();
             boolean gps = now - lastGps >= GPS_NS;
             if (gps) lastGps = now;
+            if (physics.lockstepSteps > 0) physics.stepFixed(physics.lockstepSteps);
             byte[] reply = msp.request(MSP_SIMULATOR, simulatorPayload(physics.sensors(), gps));
             if (reply != null && reply.length >= 9) armed = (reply[8] & 64) != 0;
             byte[] motors = msp.request(MSP_MOTOR, new byte[0]);

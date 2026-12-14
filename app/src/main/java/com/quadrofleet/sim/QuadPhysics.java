@@ -139,7 +139,7 @@ final class QuadPhysics implements AutoCloseable {
         // INAV: no physics thread. The INAV link loop runs the due 1 ms steps itself just before each sensor
         // read (catchUp), so there is no second thread waking every millisecond or contending for the lock.
         // While INAV is disconnected (e.g. restarting after a config load) the quad simply pauses.
-        if (stateSocket != null || !inlineStepping) stepThread.start();
+        if (stateSocket != null || (!inlineStepping && lockstepSteps == 0)) stepThread.start();
     }
 
     /** Motor commands 0..1 in Betaflight/INAV QUADX order, from a flight controller that is not on UDP. */
@@ -169,6 +169,16 @@ final class QuadPhysics implements AutoCloseable {
      * on a starved PC every INAV stall becomes a jump.
      */
     volatile boolean inlineStepping;
+    /**
+     * INAV, lockstep (> 0): the world advances exactly this many 1 ms steps per exchange with INAV, and not
+     * at all between them. A stalled INAV sees a frozen world, so stalls can't flip the quad; on a PC that
+     * can't keep up the sim simply runs slower than real time.
+     */
+    volatile int lockstepSteps;
+
+    synchronized void stepFixed(int n) {
+        for (int i = 0; i < n; i++) step();
+    }
 
     synchronized Sensors sensors() {
         if (stateSocket == null && inlineStepping) catchUp();
@@ -305,10 +315,11 @@ final class QuadPhysics implements AutoCloseable {
     volatile boolean fcLinkUp;
 
     private synchronized double[] step() {
-        if (stateSocket == null && fcLinkUp && motorPackets > 0 && !betaflightAlive()) {
+        if (stateSocket == null && lockstepSteps == 0 && fcLinkUp && motorPackets > 0 && !betaflightAlive()) {
             return lastAcc.clone();                      // INAV stalled mid-flight: freeze, don't teleport
         }
-        if (!betaflightAlive()) {
+        boolean lockstepLive = stateSocket == null && lockstepSteps > 0 && fcLinkUp && motorPackets > 0;
+        if (!betaflightAlive() && !lockstepLive) {
             // No Betaflight: wait on the pad. SITL takes its GPS origin from the first packet it gets after
             // starting, so this must be the takeoff point.
             if (pN != 0 || pE != 0 || pD != 0 || vN != 0 || vE != 0 || vD != 0) reset();
