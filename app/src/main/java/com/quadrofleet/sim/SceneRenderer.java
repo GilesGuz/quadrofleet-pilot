@@ -169,7 +169,7 @@ final class SceneRenderer {
         double baseE = Math.floor(cx / GRID_STEP_M) * GRID_STEP_M;
         double baseN = Math.floor(cy / GRID_STEP_M) * GRID_STEP_M;
         int lines = (int) (GRID_EXTENT_M / GRID_STEP_M);
-        double chunk = 25;
+        double chunk = 50;                               // segments only for the distance fade: 10 per line
         for (int i = -lines; i <= lines; i++) {
             double e = baseE + i * GRID_STEP_M;
             double n = baseN + i * GRID_STEP_M;
@@ -180,6 +180,12 @@ final class SceneRenderer {
         }
     }
 
+    private static final Color[] GRID_COLOURS = new Color[111];
+    static {
+        for (int i = 0; i < GRID_COLOURS.length; i++) GRID_COLOURS[i] = new Color(30, 60, 25, i);
+    }
+    private final Line2D.Double gridLine = new Line2D.Double();
+
     private void gridSegment(double e1, double n1, double e2, double n2) {
         double me = (e1 + e2) / 2 - cx, mn = (n1 + n2) / 2 - cy;
         double dist = Math.sqrt(me * me + mn * mn + cz * cz);
@@ -189,8 +195,9 @@ final class SceneRenderer {
         if (a[2] < NEAR && b[2] < NEAR) return;
         if (a[2] < NEAR) a = clipPoint(a, b);
         else if (b[2] < NEAR) b = clipPoint(b, a);
-        g.setColor(new Color(30, 60, 25, alpha));
-        g.draw(new Line2D.Double(sx(a), sy(a), sx(b), sy(b)));
+        g.setColor(GRID_COLOURS[Math.min(alpha, GRID_COLOURS.length - 1)]);
+        gridLine.setLine(sx(a), sy(a), sx(b), sy(b));
+        g.draw(gridLine);
     }
 
     private void drawPad() {

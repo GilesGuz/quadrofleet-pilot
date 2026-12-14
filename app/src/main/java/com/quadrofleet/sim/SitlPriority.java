@@ -33,7 +33,6 @@ final class SitlPriority {
     private static final int PROCESS_SET_INFORMATION = 0x0200;
     private static final int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     private static final int HIGH_PRIORITY_CLASS = 0x80;
-    private static long lastPid = -1;
 
     /** Returns a line for the console, or null when there is nothing to say. */
     static synchronized String raise(String host) {
@@ -41,7 +40,7 @@ final class SitlPriority {
         if (!host.equals("127.0.0.1") && !host.equalsIgnoreCase("localhost")) return null;
         try {
             Optional<ProcessHandle> sitl = ProcessHandle.allProcesses()
-                    .filter(p -> p.info().command().map(c -> c.toLowerCase(Locale.ROOT).endsWith("sitl.exe")).orElse(false))
+                    .filter(p -> p.info().command().map(c -> c.toLowerCase(Locale.ROOT).endsWith("inav_sitl.exe")).orElse(false))
                     .findFirst();
             if (sitl.isEmpty()) return "SITL priority: inav_SITL.exe not found (set it to High in Task Manager)";
             long pid = sitl.get().pid();
@@ -51,7 +50,6 @@ final class SitlPriority {
             try {
                 if (k.GetPriorityClass(h) == HIGH_PRIORITY_CLASS) return null;   // already (e.g. Task Manager)
                 boolean ok = k.SetPriorityClass(h, HIGH_PRIORITY_CLASS);
-                lastPid = pid;
                 return ok ? "SITL priority: inav_SITL.exe (PID " + pid + ") set to High"
                         : "SITL priority: Windows refused for PID " + pid + " (set it to High in Task Manager)";
             } finally {

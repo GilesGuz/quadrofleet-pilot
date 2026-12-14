@@ -340,7 +340,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 s.connect(new InetSocketAddress(host, MSP_PORT), 1000);
                 s.setTcpNoDelay(true);
                 s.setSoTimeout(3000);
-                Msp msp = new Msp(s.getInputStream(), s.getOutputStream());
+                // buffered: a reply is read byte by byte, one socket call per byte without this
+                Msp msp = new Msp(new java.io.BufferedInputStream(s.getInputStream(), 4096), s.getOutputStream());
                 List<String> cfg = pendingConfig;
                 if (cfg != null) {
                     pendingConfig = null;

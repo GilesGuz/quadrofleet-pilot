@@ -81,23 +81,26 @@ final class ControlReceiver implements AutoCloseable {
                 impairment.countDrop(LinkImpairment.Channel.CONTROL);
                 continue;
             }
+            // Arrival time for the RX rate / stall stats: taken here, when the packet reaches the sim, so the
+            // stats show the station's sending and the link, not hiccups in the sim's own delay/decode thread.
+            long arrivalNs = System.nanoTime();
             byte[] data = Arrays.copyOf(packet.getData(), packet.getLength());
             String source = packet.getAddress().getHostAddress() + ":" + packet.getPort();
-            decoder.submit(impairment.delayMs() * 1_000_000L, () -> decode(data, source), impairment.freezeUntilNs());
+            decoder.submit(impairment.delayMs() * 1_000_000L, () -> decode(data, source, arrivalNs), impairment.freezeUntilNs());
         }
     }
 
-    private void decode(byte[] data, String source) {
+    private void decode(byte[] data, String source, long arrivalNs) {
         processor.processData(data, frame -> {
             if (frame instanceof ChannelsFrame cf) {
-                onChannels(cf, source);
+                onChannels(cf, source, arrivalNs);
             } else {
                 malformed.incrementAndGet();
             }
         });
     }
 
-    private void onChannels(ChannelsFrame cf, String source) {
+    private void onChannels(ChannelsFrame cf, String source, long arrivalNs) {
         byte[] raw = cf.getRawData();
         if (raw.length != EXPECTED_LENGTH || raw[0] != (byte) 0xC8) {
             malformed.incrementAndGet();   // FrameSenderService always uses address 0xC8 and 26 bytes
@@ -111,7 +114,7 @@ final class ControlReceiver implements AutoCloseable {
             malformed.incrementAndGet();
             return;
         }
-        long now = System.nanoTime();
+        long now = arrivalNs;
         frames.incrementAndGet();
         sink.accept(micros);
         synchronized (this) {

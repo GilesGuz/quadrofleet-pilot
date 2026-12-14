@@ -277,13 +277,6 @@ final class QuadPhysics implements AutoCloseable {
     }
 
     private void stepLoop() {
-        if (stateSocket == null && inlineStepping) {     // (not started in this mode; kept for clarity)
-            while (running) {
-                catchUp();
-                LockSupport.parkNanos(1_000_000L);
-            }
-            return;
-        }
         long next = System.nanoTime();
         long stepNs = (long) (DT * 1e9);
         byte[] out = new byte[18 * 8];
