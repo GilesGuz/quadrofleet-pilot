@@ -93,7 +93,12 @@ final class SimConfig {
                     }
                 }
                 case "--dynamics" -> c.dynamics = true;
-                case "--physics" -> c.physicsMode = next(args, ++i, a);
+                case "--physics" -> {
+                    c.physicsMode = next(args, ++i, a);
+                    if (!c.physicsMode.equals("lockstep") && !c.physicsMode.equals("thread")) {
+                        throw new IllegalArgumentException("--physics lockstep|thread, not '" + c.physicsMode + "'");
+                    }
+                }
                 case "--no-sitl-priority" -> SitlPriority.enabled = false;
                 case "--pace" -> {
                     String v = i + 1 < args.length ? args[++i] : "";

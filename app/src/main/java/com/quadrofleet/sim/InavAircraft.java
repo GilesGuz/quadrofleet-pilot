@@ -106,7 +106,9 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private volatile boolean gpsFeature = true;
     private volatile long lastRealTelemetryNs;
     private long telemetryTick;
-    private volatile List<String> pendingConfig;  // CLI lines applied over the MSP port at the next connect
+    private volatile List<String> pendingConfig;
+    private int configAttempts;
+    private volatile boolean configConfirmed;   // the quad's settings were applied and saved this run  // CLI lines applied over the MSP port at the next connect
 
     InavAircraft(SimConfig cfg, Consumer<String> say) throws SocketException {
         this.physics = new QuadPhysics(cfg.lat, cfg.lon, cfg.cells, cfg.capacityMah,
@@ -354,7 +356,24 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 List<String> cfg = pendingConfig;
                 if (cfg != null) {
                     pendingConfig = null;
-                    runCli(s, cfg);
+                    boolean ok = false;
+                    try {
+                        ok = runCli(s, cfg);
+                    } finally {
+                        // keep the settings pending until INAV has taken them (GPT review: a timeout used to
+                        // leave the run on unverified settings without saying so)
+                        if (ok) {
+                            configAttempts = 0;
+                            configConfirmed = true;
+                        } else if (++configAttempts < 3) {
+                            pendingConfig = cfg;
+                            say.accept("INAV: settings not confirmed, trying again at the next connect");
+                        } else {
+                            configConfirmed = false;
+                            say.accept("INAV: settings could NOT be applied (3 tries). This run uses whatever settings "
+                                    + "SITL already had. Restart SITL and the simulator.");
+                        }
+                    }
                     continue;                                   // INAV restarts after save
                 }
                 byte[] dir = msp.request(MSP2_COMMON_SETTING, "motor_direction_inverted\0".getBytes(StandardCharsets.US_ASCII));
@@ -548,13 +567,17 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
         return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(v)));
     }
 
-    private void runCli(Socket s, List<String> lines) throws IOException {
+    /** Applies the settings over INAV's CLI; true once every line was answered and "save" was sent. */
+    private boolean runCli(Socket s, List<String> lines) throws IOException {
         OutputStream out = s.getOutputStream();
         InputStream in = s.getInputStream();
         say.accept("INAV: applying the config (" + lines.size() + " lines) over its CLI...");
         out.write('#');
         out.flush();
-        untilPrompt(in, 3000);
+        if (untilPrompt(in, 3000) == null) {
+            say.accept("  INAV's CLI did not open");
+            return false;
+        }
         int errors = 0, sent = 0;
         for (String line : lines) {
             String l = line.trim();
@@ -565,8 +588,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             // one line at a time: "defaults" takes seconds in SITL, and lines sent meanwhile are lost
             String reply = untilPrompt(in, 15000);
             if (reply == null) {
-                say.accept("  INAV stopped answering at: " + l + " (config NOT saved; restart SITL and the simulator)");
-                return;
+                say.accept("  INAV stopped answering at: " + l + " (config NOT saved)");
+                return false;
             }
             sent++;
             if (reply.contains("rror") || reply.contains("nvalid") || reply.contains("Unknown")) {
@@ -579,6 +602,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
         drain(in, 2000);
         say.accept("INAV: " + sent + " config lines applied" + (errors > 0 ? ", " + errors + " rejected (see above)" : "")
                 + "; INAV saved and restarts");
+        return true;
     }
 
     /** Reads CLI output up to and including the next "# " prompt; null on timeout. */
@@ -697,12 +721,15 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     public String details() {
         float[] m = lastMotorUs;
         return String.format(Locale.ROOT, "inav      %s, %d cycles (%.0f Hz, worst gap %.1f ms), mode '%s' (%s), motors %.0f %.0f %.0f %.0f us%n"
-                        + "          arming blocked by: %s%s",
+                        + "          arming blocked by: %s%n"
+                        + "          quad settings: %s%s",
                 mspConnected ? "connected to " + host + ":" + MSP_PORT : "not connected (" + lastError + ")",
                 cycles, cycleHz, lastWorstGapMs, realTelemetry() ? flightModeText : modeText(),
                 realTelemetry() ? "INAV's CRSF telemetry" : "CRSF telemetry made by the simulator: SITL has none",
                 m[0], m[1], m[2], m[3],
                 armed ? "(armed)" : String.join(" ", armingFlagNames(armingFlags)),
+                configConfirmed ? "applied and saved" : pendingConfig != null ? "pending (applied at the next connect)"
+                        : configAttempts >= 3 ? "NOT APPLIED (SITL's own settings)" : "none loaded (no --inav-diff)",
                 physics.recentEvent().isEmpty() ? "" : "\n          " + physics.recentEvent());
     }
 

@@ -121,7 +121,8 @@ channels. Test the buttons and an unplug on the bench with props off.
 10. Owner, Monday: stopwatch glass-to-glass latency test (good vs bad signal) before any video changes.
 11. Still waiting: the sim's `i` line (rate / worst gap) on Windows after the timing fix a888b96.
 
-**Start order on the PC:** INAV SITL, then the station (CONNECT), then the simulator (see INAV.md).
+**Start order on the PC:** INAV SITL first; then station and simulator in either order, one build at a time
+after a `git pull` (see INAV.md).
 
 ## Break-test findings (sim, Dec 11)
 

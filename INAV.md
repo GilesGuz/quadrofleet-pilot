@@ -31,12 +31,13 @@ would use later.
 
 ## Every time
 
-> **Start order: SITL, then the station (CONNECT), then the simulator.** The simulated SSC30KQ behaves like
-> the real one: with no station sending, after 10 s (the 2.5" camera's setting; stock 5 s) it writes its built-in frame (AUX1 + AUX4 high, throttle
-> 1500), which arms the 2.5" through its AUX4 arming override and climbs. The real quad would do the same
-> if powered with no station running. Starting the station first also avoids the other trap: after a
-> `git pull` both programs rebuild the same code, and two builds at once fail with "cannot find symbol
-> FlightConfigService" and ~100 more errors. Let the station's window open before starting the simulator.
+> **Start order: SITL first; then the station and the simulator in either order, but one at a time after a
+> `git pull`.** Both programs rebuild the same code, and two builds at once fail with "cannot find symbol
+> FlightConfigService" and ~100 more errors, so let the first one's window open before starting the
+> second. The simulated camera stays silent until it has heard the station, so starting the simulator first
+> no longer arms anything. The **real** camera is different: with no station sending it writes its built-in
+> frames from boot (after 10 s on the 2.5": AUX1 + AUX4 high, throttle 1500), which arms the 2.5" through
+> its AUX4 arming override and climbs. `--camera-boot-frames` makes the simulator do that too.
 
 1. **Start INAV SITL** from the INAV Configurator's **SITL** tab, with **no simulator selected** (not X-Plane,
    not RealFlight) and no serial receiver. Start it, but you don't need to connect the Configurator.
