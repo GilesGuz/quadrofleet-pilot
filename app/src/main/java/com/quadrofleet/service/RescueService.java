@@ -314,7 +314,9 @@ public final class RescueService {
         if (request == Request.NONE) return null;
         String what = request == Request.RTH ? "STATION RTH" : "STATION HOLD";
         if (!aircraftArmed()) what += " (aircraft disarmed: all switches low)";
-        else if (altHoldFallback) what += " -> ALT HOLD (no GPS heading yet)";
+        // what we know: the aircraft stayed in a hand-flown mode. A missing GPS heading is the usual reason on
+        // the 2.5" (no compass), not a measured one (GPT review #3)
+        else if (altHoldFallback) what += " -> ALT HOLD (refused; usually no GPS heading yet)";
         return String.format(Locale.US, "%s - %s - %.0fs  [F12 / TAKE CONTROL]", what, reason, activeForMs() / 1000.0);
     }
 }
