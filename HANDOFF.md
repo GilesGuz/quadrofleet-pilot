@@ -90,7 +90,7 @@ POS HOLD on AUX2 high (`aux 3 11 1 1700 2100`), `nav_mc_althold_throttle = MID_S
 
 Rescue commits (c63c4cd, b235f18, f823e85, 4370907, 631e68e, 46fbd12, 41db4cf) go together or not at all; a883993 needs
 4370907. The rest stand alone. Replay test for the audit cases: `tools/AuditReplay.java` (runs the real
-station classes with a fake controller and fake mode reports; all 13 checks pass). On INAV SITL: switch held
+station classes with a fake controller and fake mode reports; all 19 checks pass, incl. GPT's re-plug cases). On INAV SITL: switch held
 up + HOLD clicked + auto hand-back stayed disarmed; armed only after the switch went off and on.
 
 Before c63c4cd goes to a real quad: map `rescue.*` in application.properties to that quad's switches
