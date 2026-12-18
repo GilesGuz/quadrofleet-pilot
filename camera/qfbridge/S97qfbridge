@@ -1,0 +1,23 @@
+#!/bin/sh
+# Starts qfbridge (replaces S97masinaclient). See camera/qfbridge/INSTALL.md in the QuadroFleet repo.
+
+DAEMON="/usr/bin/qfbridge"
+PIDFILE="/var/run/qfbridge.pid"
+
+start() {
+    echo -n "Starting qfbridge: "
+    start-stop-daemon -b -m -S -q -p "$PIDFILE" -x "$DAEMON"
+    if [ $? -eq 0 ]; then echo "OK"; else echo "FAIL"; fi
+}
+
+stop() {
+    echo -n "Stopping qfbridge: "
+    start-stop-daemon -K -q -p "$PIDFILE"
+    if [ $? -eq 0 ]; then rm -f "$PIDFILE"; echo "OK"; else echo "FAIL"; fi
+}
+
+case "$1" in
+    start|stop) $1 ;;
+    restart|reload) stop; sleep 1; start ;;
+    *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

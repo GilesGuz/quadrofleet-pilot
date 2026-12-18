@@ -33,6 +33,11 @@ frame, so huge timeouts would hold the last sticks forever. "Go silent" needs a 
 The simulator's `bridge masina` uses these settings by default; `--camera-config camera/config-stock.txt`
 for the stock 5 s.
 
+**Replacement:** `camera/qfbridge/` (Dec 18): same interface, but silent when the station's frames stop
+(after a 300 ms hold), nothing before the first frame, monotonic clock. Tested under qemu against INAV SITL;
+see its INSTALL.md. Running the real masinaclient under qemu also showed it writes its ARM-on /
+throttle-1500 frame from 0.3 s after start with no station at all.
+
 ## What runs on the camera
 
 | Piece | Where | What it does |

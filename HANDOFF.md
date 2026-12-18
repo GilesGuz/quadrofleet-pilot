@@ -110,7 +110,8 @@ channels. Test the buttons and an unplug on the bench with props off.
 ## Open items
 
 1. ~~Pull the SSC30KQ firmware actually on the quad~~ done Dec 18 (same binary, FAILSAFE_TIMEOUT 10 s).
-   Next: a bridge that goes silent on link loss.
+   Done Dec 18: `camera/qfbridge` (silent bridge), tested under qemu with INAV SITL; NOT installed yet.
+   Before installing: decide the real FC's failsafe_procedure / failsafe_delay (defaults: LAND, 0.5 s).
 2. Weigh the 2.5" (`run-sim-inav.bat --mass <grams>`).
 3. A real `+QENG: "servingcell"` line from the camera, to confirm the field layout and SINR scale.
 4. Move the sim-only settings to the real quad once happy (CLI, then a fresh `diff all`).

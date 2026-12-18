@@ -40,6 +40,7 @@ final class SimConfig {
     String inavDiff = null;
     boolean paceSpin = false;
     boolean dynamics = false;
+    boolean externalRc = false;   // --rc external: leave INAV's receiver port (UART3, tcp 5762) to real camera software
     String physicsMode = "lockstep";   // interop only: lockstep (default) | thread (Friday-morning behaviour)     // --dynamics: 2.5" model + physics stepped inside the INAV loop                               // --pace sleep: no busy-wait, normal thread priority
     int inavHz = Integer.getInteger("sim.inavHz", 250);   // --inav-hz: INAV sensor/motor exchange rate
     String bridgeMode = "masina"; // --bridge masina|stop|hold: what the simulated SSC30KQ does on link loss
@@ -93,6 +94,11 @@ final class SimConfig {
                     }
                 }
                 case "--dynamics" -> c.dynamics = true;
+                case "--rc" -> {
+                    String v = next(args, ++i, a);
+                    if (!v.equals("external") && !v.equals("sim")) throw new IllegalArgumentException("--rc sim|external");
+                    c.externalRc = v.equals("external");
+                }
                 case "--physics" -> {
                     c.physicsMode = next(args, ++i, a);
                     if (!c.physicsMode.equals("lockstep") && !c.physicsMode.equals("thread")) {
@@ -184,6 +190,8 @@ final class SimConfig {
                                           (more like the real quad, needs a PC with CPU to spare). Default:
                                           generic quad, own physics thread: robust, for testing how the
                                           controller, station, camera and FC work together
+                  --rc external           INAV: don't connect to INAV's receiver port (tcp 5762); real camera
+                                          software (qfbridge, masinaclient under qemu) drives it instead
                   --camera-config <file>  timeouts from a masinaclient config.txt (default: the owner's 2.5"
                                           camera, camera/config.txt: 250 ms / 10 s / 300 s; stock image:
                                           camera/config-stock.txt, 5 s)

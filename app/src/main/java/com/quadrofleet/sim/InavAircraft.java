@@ -54,6 +54,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             HITL_HAS_NEW_GPS_DATA = 1 << 4, HITL_EXT_BATTERY_VOLTAGE = 1 << 5;
     private static final int GPS_FIX_3D = 2;
     private long lockstepCarryNs;
+    private boolean externalRc;
     private final long cycleNs;                          // sensor/motor exchange period (--inav-hz, default 500)
     private volatile double worstGapMs, lastWorstGapMs;
     private static final long GPS_NS = 100_000_000;      // 10 Hz
@@ -121,6 +122,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
         Pace.init(cfg.paceSpin);
         if (!cfg.paceSpin) physics.normalPriority();
         this.host = cfg.inavHost;
+        this.externalRc = cfg.externalRc;
         this.say = say;
         mspThread = new Thread(this::mspLoop, "sim-inav-msp");
         rxThread = new Thread(this::rxLoop, "sim-inav-rx");
@@ -136,7 +138,11 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     void start() {
         physics.start();
         mspThread.start();
-        rxThread.start();
+        if (externalRc) {
+            say.accept("INAV receiver port (tcp " + RX_PORT + ") left to external camera software (--rc external)");
+        } else {
+            rxThread.start();
+        }
     }
 
     /** Applies CLI lines (see InavConfig) over the MSP port at the next connect; INAV saves and restarts. */
