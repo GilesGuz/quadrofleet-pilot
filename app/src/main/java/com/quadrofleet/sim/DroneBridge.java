@@ -192,6 +192,7 @@ final class DroneBridge implements AutoCloseable {
         return System.currentTimeMillis() + clockOffsetMs;
     }
 
+    /** Switching mode is not a reboot: whether the station has been heard is kept (GPT review #5). */
     synchronized void setMode(Mode m) {
         mode = m;
         latest = null;
@@ -216,7 +217,9 @@ final class DroneBridge implements AutoCloseable {
         latest = null;
         lastRxWallMs = wallMs();
         state = State.WAITING;
-        return "bridge reset (camera reboot): writing zeros until the station sends";
+        heardStation = false;   // a reboot starts like a cold start (GPT review #5)
+        return bootFrames ? "bridge reset (camera reboot): link-loss frames from boot, as the real camera"
+                : "bridge reset (camera reboot): silent until the station sends (--camera-boot-frames for the real behaviour)";
     }
 
     /** Short text for the status line, or null when nothing notable is happening. */
