@@ -20,8 +20,10 @@ public class AuditReplay {
     static Method cts;
     static FrameSenderService newSender() throws Exception { FrameSenderService s = new FrameSenderService(); cts = FrameSenderService.class.getDeclaredMethod("channelsToSend", long.class); cts.setAccessible(true); return s; }
     /** ARM output: true high, false low, null = nothing sent. */
+    static int missing;   // frames that were expected but not sent (reset per case)
+    /** ARM (CH5, index 4) decoded on its own: high = above 1500 us. null = no frame sent (counted in missing). */
     static Boolean arm(FrameSenderService s, long start) throws Exception {
-        keepAlive(); int[] ch = (int[]) cts.invoke(s, start); if (ch == null) return null; return ch[4] > ch[0] + 100;
+        keepAlive(); int[] ch = (int[]) cts.invoke(s, start); if (ch == null) { missing++; return null; } return ch[4] > 1500;
     }
     static void freshSession() { FlightConfigService.getInstance().flush(); R().resetSession(); }
     static void pilot(double arm, double thr) { fc().setChannel5(arm); fc().setThrottle(thr); }
@@ -32,22 +34,22 @@ public class AuditReplay {
         com.quadrofleet.ConfigLoader.getInstance().setProperty("controller.stream.target.port", "29999");
 
         // ---- C1a: automatic hand-back after HOLD on a disarmed aircraft, switch held up
-        freshSession(); controller(true); pilot(1, -1); report("ANGL*");
+        freshSession(); missing = 0; controller(true); pilot(1, -1); report("ANGL*");
         FrameSenderService s = newSender(); long t0 = System.nanoTime();
         R().requestFromStation(RescueService.Request.HOLD, "test");
         boolean anyHigh = false; long end = System.nanoTime() + 3_000_000_000L;
         while (System.nanoTime() < end) { report("ANGL*"); Boolean v = arm(s, t0); if (Boolean.TRUE.equals(v)) anyHigh = true; sleep(20); }
-        check("C1a auto hand-back: ARM stays low with switch held up", !anyHigh && !R().active(), "rescue now " + R().request());
+        check("C1a auto hand-back: ARM stays low with switch held up", !anyHigh && !R().active() && missing == 0, "rescue now " + R().request() + ", missing frames " + missing);
         pilot(-1, -1); report("ANGL*"); Boolean lowTick = arm(s, t0); pilot(1, -1); Boolean afterFlip = arm(s, t0);
         check("C1a pilot flips ARM off->on: ARM goes high", Boolean.FALSE.equals(lowTick) && Boolean.TRUE.equals(afterFlip), "off tick " + lowTick + ", on " + afterFlip);
 
         // ---- C1b: manual TAKE CONTROL on a disarmed aircraft, switch up
-        freshSession(); controller(true); pilot(1, -1); report("ANGL*");
+        freshSession(); missing = 0; controller(true); pilot(1, -1); report("ANGL*");
         s = newSender(); t0 = System.nanoTime();
         R().requestFromStation(RescueService.Request.RTH, "test"); arm(s, t0); arm(s, t0);
         String refused = R().takeControl(); anyHigh = false;
         for (int i = 0; i < 20; i++) { report("ANGL*"); if (Boolean.TRUE.equals(arm(s, t0))) anyHigh = true; sleep(20); }
-        check("C1b manual TAKE CONTROL: ARM stays low until a flip", refused == null && !anyHigh, "takeControl -> " + refused);
+        check("C1b manual TAKE CONTROL: ARM stays low until a flip", refused == null && !anyHigh && missing == 0, "takeControl -> " + refused + ", missing " + missing);
 
         // ---- C1c: connect with the switch already up, aircraft disarmed
         freshSession(); controller(true); pilot(1, -1); report("ANGL*");
@@ -56,10 +58,10 @@ public class AuditReplay {
         check("C1c connect with switch up, disarmed: ARM held low", !anyHigh, "");
 
         // ---- C1d: reconnect with switch up while the aircraft is flying: ARM must stay high
-        freshSession(); controller(true); pilot(1, 0); report("ANGL");
+        freshSession(); missing = 0; controller(true); pilot(1, 0); report("ANGL");
         s = newSender(); t0 = System.nanoTime(); boolean anyLow = false;
         for (int i = 0; i < 10; i++) { report("ANGL"); if (Boolean.FALSE.equals(arm(s, t0))) anyLow = true; sleep(20); }
-        check("C1d reconnect while armed, switch up: ARM stays high", !anyLow, "");
+        check("C1d reconnect while armed, switch up: ARM stays high", !anyLow && missing == 0, "missing " + missing);
 
         // ---- C2: rescue state must not survive DISCONNECT/CONNECT; no guessing before telemetry
         freshSession(); controller(true); pilot(1, 0); report("ANGL");
@@ -82,6 +84,57 @@ public class AuditReplay {
         Boolean afterLoss = arm(s, t0);
         check("C3 lost 20 ms after arming: station keeps ARM high (RTH)", Boolean.TRUE.equals(armedOut) && Boolean.TRUE.equals(afterLoss)
                 && R().active(), "arm out " + armedOut + ", after loss " + afterLoss + ", rescue " + R().request());
+
+        // ---- G1 (GPT review #1): controller lost mid-flight, then re-plugged with ARM in either position.
+        //      Roll held at full deflection throughout, so the ARM decode can't lean on the roll channel.
+        String[][] g1 = {
+            // name, switch at re-plug, mode reports after re-plug ("" = none), expect ARM, expect takeControl allowed
+            {"G1a re-plug ARM OFF, fresh ARMED reports", "off", "ANGL", "high", "refused"},
+            {"G1b re-plug ARM OFF, no new report", "off", "", "high", "refused"},
+            {"G1c re-plug ARM ON, fresh ARMED reports", "on", "ANGL", "high", "allowed"},
+            {"G1d re-plug ARM OFF, FC really DISARMED", "off", "ANGL*", "low", "allowed"},
+        };
+        for (String[] c : g1) {
+            freshSession(); controller(true); pilot(1, 0); fc().setRoll(1); report("ANGL");
+            s = newSender(); t0 = System.nanoTime(); missing = 0;
+            for (int i = 0; i < 5; i++) { report("ANGL"); arm(s, t0); sleep(20); }
+            controller(false); fc().setFailsafeValues(); fc().setRoll(1);
+            for (int i = 0; i < 10; i++) { if (!c[2].isEmpty()) report(c[2].equals("ANGL*") ? "ANGL*" : "ANGL"); arm(s, t0); sleep(20); }
+            boolean rescued = R().active();
+            controller(true); pilot(c[1].equals("on") ? 1 : -1, 0); fc().setRoll(1);
+            StringBuilder out = new StringBuilder(); boolean ok = true;
+            for (int i = 0; i < 15; i++) {
+                if (!c[2].isEmpty() && i % 5 == 0) report(c[2]);
+                Boolean v = arm(s, t0); out.append(v == null ? "-" : v ? "H" : "L");
+                if (v == null || v != c[3].equals("high")) ok = false;
+                sleep(20);
+            }
+            String tc = R().active() ? R().takeControl() : null;
+            boolean tcOk = c[4].equals("allowed") ? tc == null : tc != null;
+            check(c[0] + ": ARM " + c[3] + ", TAKE CONTROL " + c[4], ok && tcOk && missing == 0 && (rescued || c[2].equals("ANGL*")),
+                    "ARM " + out + ", rescue at loss " + rescued + ", takeControl -> " + (tc == null ? "allowed" : "refused"));
+        }
+        // ---- G1e: deliberate disarm after a re-plug: ARM on -> TAKE CONTROL -> ARM off sends ARM low
+        freshSession(); controller(true); pilot(1, 0); report("ANGL");
+        s = newSender(); t0 = System.nanoTime(); missing = 0;
+        for (int i = 0; i < 5; i++) { report("ANGL"); arm(s, t0); sleep(20); }
+        controller(false); fc().setFailsafeValues();
+        for (int i = 0; i < 5; i++) { report("ANGL"); arm(s, t0); sleep(20); }
+        controller(true); pilot(1, 0);
+        for (int i = 0; i < 5; i++) { report("ANGL"); arm(s, t0); sleep(20); }
+        String tcE = R().takeControl();
+        for (int i = 0; i < 3; i++) { report("ANGL"); arm(s, t0); sleep(20); }
+        pilot(-1, 0); Boolean offE = arm(s, t0);
+        check("G1e re-plug ON, TAKE CONTROL, then ARM off: ARM low (deliberate disarm)", tcE == null && Boolean.FALSE.equals(offE) && missing == 0, "takeControl -> " + tcE + ", ARM after flip " + offE);
+        // ---- G1f: deliberate ARM off during continuous input, controller lost 40 ms later: no rescue re-arm
+        freshSession(); controller(true); pilot(1, 0); report("ANGL");
+        s = newSender(); t0 = System.nanoTime(); missing = 0;
+        for (int i = 0; i < 5; i++) { report("ANGL"); arm(s, t0); sleep(20); }
+        pilot(-1, 0); arm(s, t0); sleep(20); arm(s, t0); sleep(20);
+        controller(false); fc().setFailsafeValues();
+        StringBuilder outF = new StringBuilder(); boolean anyHighF = false;
+        for (int i = 0; i < 10; i++) { Boolean v = arm(s, t0); outF.append(v == null ? "-" : v ? "H" : "L"); if (Boolean.TRUE.equals(v)) anyHighF = true; sleep(20); }
+        check("G1f ARM switched off on purpose, then controller lost: ARM stays low", !anyHighF && missing == 0, "ARM " + outF + ", rescue " + R().request());
 
         // ---- H1: unknown text is unknown
         check("H1 NOFC / WXYZ decode as unknown, ANGL as armed",
