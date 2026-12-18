@@ -46,7 +46,8 @@ public final class RescueService {
     private volatile String reason = "";
     private volatile long sinceNs;
     private volatile boolean lastLiveArmHigh;            // pilot's ARM switch, last live value
-    private volatile long lastArmChangeNs;               // when the pilot last moved the ARM switch
+    private volatile long lastArmChangeNs;               // when the pilot last moved the ARM switch (0 = no recent move)
+    private volatile long lastLiveFrameNs;               // last frame from a live controller
     // Station is holding ARM low while the pilot's switch is (or may be) up. Cleared only by seeing the live
     // switch low, so ARM can only rise again on a real flip by the pilot (audit C1).
     private volatile boolean armHeldLow;
@@ -145,9 +146,20 @@ public final class RescueService {
 
     /** Called with every live controller frame, so an unknown armed state can fall back to the pilot's switch. */
     public void noteLiveFrame(double[] aux) {
+        long now = System.nanoTime();
         boolean high = aux[armCh - 5] > 0.5;
-        if (high != lastLiveArmHigh || lastArmChangeNs == 0) lastArmChangeNs = System.nanoTime();
+        boolean continuous = lastLiveFrameNs != 0 && now - lastLiveFrameNs < 150_000_000L;
+        if (continuous) {
+            // a move the pilot made with the controller in hand: counts as deliberate (audit C3)
+            if (high != lastLiveArmHigh) lastArmChangeNs = now;
+        } else {
+            // first reading after the controller (re)appears: just where the switch happens to be, not a
+            // decision. Re-plugging the Pocket with ARM off during a rescue must not read as "disarm"
+            // (GPT review #1: that sent ARM low to a flying quad and let TAKE CONTROL through).
+            lastArmChangeNs = 0;
+        }
         lastLiveArmHigh = high;
+        lastLiveFrameNs = now;
     }
 
     /** Forget everything that belonged to the previous station session (CONNECT / DISCONNECT, audit C2). */
@@ -158,6 +170,7 @@ public final class RescueService {
         disarmedSinceNs = 0;
         lastLiveArmHigh = false;
         lastArmChangeNs = 0;
+        lastLiveFrameNs = 0;
         armHeldLow = false;
     }
 
@@ -205,7 +218,8 @@ public final class RescueService {
         FlightStatus s = FlightConfigService.getInstance().getFlightStatus();
         // A report from before the pilot last moved the ARM switch can't confirm what happened after it (the
         // aircraft reports its mode every ~200 ms): until a report at least 300 ms newer arrives, go by the
-        // switch (audit C3: armed just before the controller was lost must not read as disarmed).
+        // switch (audit C3: armed just before the controller was lost must not read as disarmed). Only moves
+        // made during continuous live input count (see noteLiveFrame), never the reading at a re-plug.
         long age = s.getFlightModeAgeMs();
         if (lastArmChangeNs != 0) {
             long reportNs = age < 0 ? Long.MIN_VALUE : System.nanoTime() - age * 1_000_000L;
