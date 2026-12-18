@@ -93,9 +93,8 @@ public class TrayIconService {
         MenuItem result = new MenuItem(ConfigService.getInstance().getBundleString("tray.exit.tooltip"));
 
         result.addActionListener(e -> {
-            ConfigService.getInstance().setRunSDLEventLoop(false);
-
-            System.exit(0);
+            // through the app, so Quit asks first while the aircraft is armed (review F11)
+            App.requestQuitFromTray();
         });
 
         return result;

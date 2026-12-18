@@ -86,6 +86,7 @@ public class App extends Application {
 
     @Override
     public void start(Stage stage) {
+        instance = this;
         this.primaryStage = stage;
         String appName = ConfigLoader.getInstance().getProperty("app.name");
 
@@ -124,13 +125,8 @@ public class App extends Application {
         startHealthLoggingThread();
         
         stage.setOnCloseRequest(event -> {
-            stopAllServices(); // Останавливаем всё перед выходом
-            connected = false;
-            if (webServerService != null) {
-                webServerService.stop();
-            }
-            Platform.exit();
-            System.exit(0);
+            event.consume();
+            requestQuit();
         });
     }
 
@@ -197,7 +193,8 @@ public class App extends Application {
         connectBtn.setOnMouseEntered(e -> connectBtn.setStyle(connectBtn.getStyle() + "-fx-scale-y: 1.05; -fx-scale-x: 1.05;"));
         connectBtn.setOnMouseExited(e -> connectBtn.setStyle(connectBtn.getStyle().replace("-fx-scale-y: 1.05; -fx-scale-x: 1.05;", "")));
 
-        connectBtn.setOnAction(e -> handleConnect(ipField.getText()));
+        // trimmed: a stray space made the station filter out every telemetry packet from the drone
+        connectBtn.setOnAction(e -> handleConnect(ipField.getText().trim()));
 
         connectionLayer.getChildren().addAll(titleLabel, ipLabel, ipField, portLabel, portField, connectBtn);
     }
@@ -224,7 +221,9 @@ public class App extends Application {
         StackPane.setMargin(disconnectBtn, new Insets(0, 20, 0, 0));
         disconnectBtn.setTranslateY(40);
         
-        disconnectBtn.setOnAction(e -> handleDisconnect());
+        disconnectBtn.setOnAction(e -> {
+            if (confirmStopWhileArmed("Disconnect")) handleDisconnect();
+        });
         createRescuePanel();
     }
 
@@ -306,7 +305,18 @@ public class App extends Application {
 
     ConfigLoader.getInstance().setProperty("gstreamer.pipeline", newPipeline);
 
-    startServicesAndVideo();
+    try {
+        startServicesAndVideo();
+    } catch (RuntimeException | Error ex) {
+        // Don't leave a control sender running behind the connection screen (review F5 / GPT): undo the
+        // half-started session and stay disconnected.
+        System.err.println("[CONNECT] failed, rolling back: " + ex);
+        stopAllServices();
+        connected = false;
+        showError("Connect failed", "The station could not start the video pipeline:\n" + ex.getMessage()
+                + "\n\nNothing is being sent to the drone. Check GStreamer and try again.");
+        return;
+    }
 
     connected = true;
 
@@ -322,7 +332,11 @@ public class App extends Application {
 
     private void startServicesAndVideo() {
         String gstreamerPipeline = ConfigLoader.getInstance().getProperty("gstreamer.pipeline");
-        if (gstreamerPipeline == null || gstreamerPipeline.isEmpty()) return;
+        if (gstreamerPipeline == null || gstreamerPipeline.isEmpty()) {
+            throw new IllegalStateException("no gstreamer.pipeline configured");
+        }
+        // a previous failed attempt must not leave a second sender behind
+        if (frameSenderService != null || frameReceiverService != null || oipcReceiverService != null) stopAllServices();
 
         // Start every session from "nothing received yet", not the last session's values
         FlightConfigService.getInstance().flush();
@@ -356,7 +370,8 @@ public class App extends Application {
         oipcReceiverService.start();
 
         // --- Видео ---
-        pipeline = (Pipeline) Gst.parseLaunch(gstreamerPipeline);
+        pipeline = createPipeline(gstreamerPipeline);
+        if (pipeline == null) throw new IllegalStateException("GStreamer returned no pipeline");
         AppSink sink = (AppSink) pipeline.getElementByName("sink");
         
         sink.set("emit-signals", true);
@@ -469,6 +484,67 @@ public class App extends Application {
         }, "quadrofleet-health");
         healthThread.setDaemon(true);
         healthThread.start();
+    }
+
+    /** The video pipeline (its own method so a failing GStreamer can be tested). */
+    protected Pipeline createPipeline(String description) {
+        return (Pipeline) Gst.parseLaunch(description);
+    }
+
+    private static App instance;
+
+    /** Tray Quit and window close both come here: confirm first if the aircraft is armed (review F11). */
+    public static void requestQuitFromTray() {
+        if (instance == null) {
+            System.exit(0);
+            return;
+        }
+        Platform.runLater(instance::requestQuit);
+    }
+
+    private void requestQuit() {
+        if (!confirmStopWhileArmed("Quit")) return;
+        com.quadrofleet.service.ConfigService.getInstance().setRunSDLEventLoop(false);
+        stopAllServices();
+        connected = false;
+        if (webServerService != null) {
+            webServerService.stop();
+        }
+        Platform.exit();
+        System.exit(0);
+    }
+
+    /**
+     * DISCONNECT / Quit stop this station's control frames. With the aircraft armed the camera then takes over
+     * with its own frames (throttle 1500 after 250 ms), so ask first; Cancel is the default button.
+     * Returns true to go ahead.
+     */
+    private boolean confirmStopWhileArmed(String action) {
+        if (!connected) return true;
+        // the aircraft's own report (or its last one); not the rescue code, so this works without it
+        com.quadrofleet.model.FlightStatus st = FlightConfigService.getInstance().getFlightStatus();
+        com.quadrofleet.model.FlightStatus.ArmState arm = st.getArmState();
+        if (arm == com.quadrofleet.model.FlightStatus.ArmState.UNKNOWN) arm = st.getLastReportedArmState();
+        if (arm != com.quadrofleet.model.FlightStatus.ArmState.ARMED) return true;
+        javafx.scene.control.ButtonType go = new javafx.scene.control.ButtonType(action + " anyway",
+                javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
+        javafx.scene.control.ButtonType cancel = javafx.scene.control.ButtonType.CANCEL;
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.WARNING,
+                "This stops control from the station. The camera then sends its own frames: after 250 ms sticks"
+                        + " centred and throttle 1500 (the quad climbs), later AUX4 high.\n\nOnly do this if the"
+                        + " aircraft is on the ground or you accept that.", go, cancel);
+        alert.setTitle(action + " while ARMED");
+        alert.setHeaderText("The aircraft is ARMED");
+        ((Button) alert.getDialogPane().lookupButton(go)).setDefaultButton(false);
+        ((Button) alert.getDialogPane().lookupButton(cancel)).setDefaultButton(true);
+        return alert.showAndWait().filter(b -> b == go).isPresent();
+    }
+
+    private static void showError(String title, String text) {
+        javafx.scene.control.Alert a = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.ERROR, text);
+        a.setTitle(title);
+        a.setHeaderText(title);
+        a.show();
     }
 
     private void stopAllServices() {
