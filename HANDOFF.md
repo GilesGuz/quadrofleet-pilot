@@ -84,8 +84,11 @@ POS HOLD on AUX2 high (`aux 3 11 1 1700 2100`), `nav_mc_althold_throttle = MID_S
 | 631e68e | **Audit C1/C2/C3/H3 (rescue): ARM can only rise on a real pilot flip** (auto/manual hand-back, connecting with the switch up); rescue state reset per session; nothing sent until the arm state is known; a report older than the last ARM switch change is ignored; ALT HOLD fallback needs a post-request report |
 | a883993 | Audit H4: controller removal matched by SDL instance ID; live = read within 250 ms and has an ARM axis |
 | 090fd5e | Gauge: LINK LOST only while lost, then LINK BACK (was lost); video alone shows SIGNAL ? |
+| 46fbd12 | **GPT review #1 (rescue): re-plugging the Pocket with ARM off no longer disarms a flying quad**; only switch moves during continuous live input count as deliberate |
+| 41db4cf | Rescue banner: ALT HOLD fallback says "refused; usually no GPS heading yet" (inferred, not measured) |
+| ba63160 | Confirm DISCONNECT / tray Quit / window close while ARMED (F11); roll back a failed Connect, no orphan sender (F5); trim the drone IP. Needs 30fd9ac; may need a manual merge onto development |
 
-Rescue commits (c63c4cd, b235f18, f823e85, 4370907, 631e68e) go together or not at all; a883993 needs
+Rescue commits (c63c4cd, b235f18, f823e85, 4370907, 631e68e, 46fbd12, 41db4cf) go together or not at all; a883993 needs
 4370907. The rest stand alone. Replay test for the audit cases: `tools/AuditReplay.java` (runs the real
 station classes with a fake controller and fake mode reports; all 13 checks pass). On INAV SITL: switch held
 up + HOLD clicked + auto hand-back stayed disarmed; armed only after the switch went off and on.
