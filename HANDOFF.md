@@ -87,6 +87,7 @@ POS HOLD on AUX2 high (`aux 3 11 1 1700 2100`), `nav_mc_althold_throttle = MID_S
 | 46fbd12 | **GPT review #1 (rescue): re-plugging the Pocket with ARM off no longer disarms a flying quad**; only switch moves during continuous live input count as deliberate |
 | 41db4cf | Rescue banner: ALT HOLD fallback says "refused; usually no GPS heading yet" (inferred, not measured) |
 | ba63160 | Confirm DISCONNECT / tray Quit / window close while ARMED (F11); roll back a failed Connect, no orphan sender (F5); trim the drone IP. Needs 30fd9ac; may need a manual merge onto development |
+| 5254e18 | OSD home: home = where the aircraft armed (first fix with >= `osd.home.minSats`, default 6, satellites), else a map "H" point; "H" on the compass tape only once the heading is trusted (flown >= `osd.heading.trustSpeed` m/s since arming, default 3; set 0 for a quad with a compass), hidden within 5 m, pinned to the edge (`<H` / `H>`) when behind; the line under the tape is the distance only ("HOME: 152 m", "(no heading yet)"). Station-only |
 
 Rescue commits (c63c4cd, b235f18, f823e85, 4370907, 631e68e, 46fbd12, 41db4cf) go together or not at all; a883993 needs
 4370907. The rest stand alone. Replay test for the audit cases: `tools/AuditReplay.java` (runs the real
