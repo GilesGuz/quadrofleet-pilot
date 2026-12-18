@@ -84,6 +84,14 @@ final class SimConfig {
                 case "--airframe" -> c.airframeName = next(args, ++i, a);
                 case "--inav-hz" -> c.inavHz = intArg(args, ++i, a);
                 case "--camera-boot-frames" -> DroneBridge.bootFrames = true;
+                case "--camera-config" -> {
+                    String f = next(args, ++i, a);
+                    try {
+                        System.out.println(DroneBridge.loadConfig(java.nio.file.Path.of(f)));
+                    } catch (java.io.IOException e) {
+                        throw new IllegalArgumentException("--camera-config: cannot read " + f + ": " + e.getMessage());
+                    }
+                }
                 case "--dynamics" -> c.dynamics = true;
                 case "--physics" -> c.physicsMode = next(args, ++i, a);
                 case "--no-sitl-priority" -> SitlPriority.enabled = false;
@@ -171,6 +179,9 @@ final class SimConfig {
                                           (more like the real quad, needs a PC with CPU to spare). Default:
                                           generic quad, own physics thread: robust, for testing how the
                                           controller, station, camera and FC work together
+                  --camera-config <file>  timeouts from a masinaclient config.txt (default: the owner's 2.5"
+                                          camera, camera/config.txt: 250 ms / 10 s / 300 s; stock image:
+                                          camera/config-stock.txt, 5 s)
                   --camera-boot-frames    the emulated camera sends its link-loss frames from start-up, like the
                                           real one (default: silent until the station has been heard once)
                   --inav-hz <n>           how often INAV gets sensor data (default 250; 500 only if "i" shows

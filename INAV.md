@@ -32,7 +32,7 @@ would use later.
 ## Every time
 
 > **Start order: SITL, then the station (CONNECT), then the simulator.** The simulated SSC30KQ behaves like
-> the real one: with no station sending, after 5 s it writes its built-in frame (AUX1 + AUX4 high, throttle
+> the real one: with no station sending, after 10 s (the 2.5" camera's setting; stock 5 s) it writes its built-in frame (AUX1 + AUX4 high, throttle
 > 1500), which arms the 2.5" through its AUX4 arming override and climbs. The real quad would do the same
 > if powered with no station running. Starting the station first also avoids the other trap: after a
 > `git pull` both programs rebuild the same code, and two builds at once fail with "cannot find symbol

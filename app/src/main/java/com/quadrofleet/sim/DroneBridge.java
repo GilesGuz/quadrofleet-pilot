@@ -18,7 +18,8 @@ import java.util.function.Consumer;
  *       since the last write, on a loop of roughly 6 ms, so about every 24 ms. Nothing else is checked.</li>
  *   <li>Before the first frame it writes 26 zero bytes (not valid CRSF).</li>
  *   <li>250 ms after the last station frame (STABILIZE_TIMEOUT) it writes a built-in frame: sticks centred,
- *       throttle 1500, AUX1 and AUX2 high, AUX3 and AUX4 low. At 5 s (FAILSAFE_TIMEOUT) a second built-in
+ *       throttle 1500, AUX1 and AUX2 high, AUX3 and AUX4 low. At FAILSAFE_TIMEOUT (stock 5 s, the owner's
+ *       2.5" camera 10 s; see camera/config.txt) a second built-in
  *       frame, the same but AUX4 high. It never stops writing, so the FC never sees signal loss.</li>
  *   <li>At 300 s (LOCAL_TIMEOUT) it runs {@code gpio clear <ELRS_SWITCH_PIN>} through a shell on every loop
  *       pass (about 100 times a second under qemu) and keeps writing frames. Nothing sets the pin back.
@@ -38,10 +39,40 @@ final class DroneBridge implements AutoCloseable {
     static final int[] STABILIZE_US = decode(STABILIZE_FRAME);
     static final int[] FAILSAFE_US = decode(FAILSAFE_FRAME);
 
-    // /root/config.txt on the firmware image
-    private static final long STABILIZE_MS = 250;
-    private static final long FAILSAFE_MS = 5000;
-    private static final long LOCAL_MS = 300_000;
+    // masinaclient's /root/config.txt. Defaults = the owner's 2.5" camera (flash dump of Dec 18, 2026:
+    // FAILSAFE_TIMEOUT=10000; stock image 5000). --camera-config <file> loads any config.txt.
+    static volatile long stabilizeMs = 250;
+    static volatile long failsafeMs = 10_000;
+    static volatile long localMs = 300_000;
+
+    /** Reads the three timeouts from a masinaclient config.txt (KEY=VALUE lines); returns a summary line. */
+    static String loadConfig(java.nio.file.Path file) throws java.io.IOException {
+        for (String line : java.nio.file.Files.readAllLines(file)) {
+            String[] kv = line.trim().split("=", 2);
+            if (kv.length != 2) continue;
+            try {
+                long v = Long.parseLong(kv[1].trim());
+                switch (kv[0].trim()) {
+                    case "STABILIZE_TIMEOUT" -> stabilizeMs = v;
+                    case "FAILSAFE_TIMEOUT" -> failsafeMs = v;
+                    case "LOCAL_TIMEOUT" -> localMs = v;
+                    default -> { }
+                }
+            } catch (NumberFormatException ignored) {
+                // host=..., etc.
+            }
+        }
+        return "camera config " + file + ": " + timings();
+    }
+
+    /** "250 ms -> centred sticks...; 10 s -> AUX4 high" style summary of the current timeouts. */
+    static String timings() {
+        return stabilizeMs + " ms stabilize, " + secs(failsafeMs) + " failsafe (AUX4 high), " + secs(localMs) + " gpio clear";
+    }
+
+    static String secs(long ms) {
+        return ms % 1000 == 0 ? (ms / 1000) + " s" : String.format(java.util.Locale.ROOT, "%.1f s", ms / 1000.0);
+    }
     private static final long UART_INTERVAL_NS = 21_000_000;    // write when more than this has passed
     private static final long LOOP_MS = 6;                       // usleep(1000) + usleep(5000)
     private static final long HOLD_AFTER_NS = 60_000_000;
@@ -120,13 +151,13 @@ final class DroneBridge implements AutoCloseable {
                             state = State.PILOT;
                         } else if (heardStation || bootFrames) {
                             long elapsed = wallMs() - lastRxWallMs;
-                            if (elapsed >= LOCAL_MS) {
+                            if (elapsed >= localMs) {
                                 gpioCalls++;                 // system("gpio clear N") every pass
                                 elrsSwitched = true;
-                            } else if (elapsed >= FAILSAFE_MS) {
+                            } else if (elapsed >= failsafeMs) {
                                 current = fsFrame;
                                 state = State.FAILSAFE;
-                            } else if (elapsed >= STABILIZE_MS) {
+                            } else if (elapsed >= stabilizeMs) {
                                 current = stabFrame;
                                 state = State.STABILIZE;
                             }
@@ -151,7 +182,7 @@ final class DroneBridge implements AutoCloseable {
         return switch (s) {
             case PILOT -> "bridge: station frames reaching the FC again";
             case STABILIZE -> "bridge: no control for 250 ms -> built-in frame: " + frameText(stabFrame);
-            case FAILSAFE -> "bridge: no control for 5 s -> built-in failsafe frame: " + frameText(fsFrame);
+            case FAILSAFE -> "bridge: no control for " + secs(failsafeMs) + " -> built-in failsafe frame: " + frameText(fsFrame);
             case ELRS -> "bridge: no control for 5 min -> running 'gpio clear' (ELRS switch pin) through a shell on every pass";
             case WAITING -> "bridge: waiting";
         };
@@ -251,7 +282,8 @@ final class DroneBridge implements AutoCloseable {
         boolean edited = !Arrays.equals(stabFrame, STABILIZE_US) || !Arrays.equals(fsFrame, FAILSAFE_US);
         if (args == null || args.isBlank()) {
             return "built-in frames" + (edited ? " (EDITED, not the real firmware's)" : " (as the real firmware)")
-                    + ":\n  250 ms-5 s (stab): " + frameText(stabFrame) + "\n  after 5 s  (fs):   " + frameText(fsFrame);
+                    + ":\n  " + stabilizeMs + " ms-" + secs(failsafeMs) + " (stab): " + frameText(stabFrame)
+                    + "\n  after " + secs(failsafeMs) + " (fs):   " + frameText(fsFrame);
         }
         String[] w = args.trim().split("\\s+");
         if (w[0].equals("default")) {

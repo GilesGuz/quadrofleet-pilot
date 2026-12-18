@@ -146,8 +146,9 @@ public final class AircraftSimulator {
                 System.out.println("Drone bridge: hold (repeats the last station frame). \"bridge masina\" for today's "
                         + "camera firmware.");
             }
-            default -> System.out.println("Drone bridge: masina (as the camera firmware's masinaclient: 250 ms -> "
-                    + "centred sticks, throttle 1500; 5 s -> AUX4 high; never stops). \"bridge stop\" or \"bridge hold\" "
+            default -> System.out.println("Drone bridge: masina (as the camera firmware's masinaclient: "
+                    + DroneBridge.stabilizeMs + " ms -> centred sticks, throttle 1500; " + DroneBridge.secs(DroneBridge.failsafeMs)
+                    + " -> AUX4 high; never stops). \"bridge stop\" or \"bridge hold\" "
                     + "to compare.");
         }
 
@@ -268,8 +269,9 @@ public final class AircraftSimulator {
                     return switch (arg) {
                         case "masina" -> {
                             bridge.setMode(DroneBridge.Mode.MASINA);
-                            yield "bridge masina: like the real camera. Link loss: 250 ms -> centred sticks, throttle 1500, "
-                                    + "AUX1/AUX2 high; 5 s -> AUX4 high; the FC never sees signal loss";
+                            yield "bridge masina: like the real camera. Link loss: " + DroneBridge.stabilizeMs
+                                    + " ms -> centred sticks, throttle 1500, AUX1/AUX2 high; " + DroneBridge.secs(DroneBridge.failsafeMs)
+                                    + " -> AUX4 high; the FC never sees signal loss";
                         }
                         case "stop" -> {
                             bridge.setMode(DroneBridge.Mode.STOP);

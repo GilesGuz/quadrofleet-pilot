@@ -104,7 +104,7 @@ CLI and so on. Saving reboots Betaflight; `run-betaflight.bat` restarts it by it
 
 - `bridge masina` (default) / `bridge stop` / `bridge hold`: what the drone-side bridge does when control
   stops arriving. `masina` is what the real camera firmware does (see DRONE-FIRMWARE.md). After 250 ms it
-  sends centred sticks with throttle 1500, after 5 s it also turns AUX4 on, and it never stops, so
+  sends centred sticks with throttle 1500, after 5 s (stock firmware; 10 s on the 2.5" camera, `--camera-config camera/config-stock.txt` for 5 s) it also turns AUX4 on, and it never stops, so
   **Betaflight never sees the loss**. With `stop` it sends nothing, so Betaflight sees RX loss and runs its
   own failsafe. With `hold` it repeats the last frame and Betaflight flies on with your last stick input.
 - `reset`: put the quad back on the pad (after a crash, for example). Disarm first.

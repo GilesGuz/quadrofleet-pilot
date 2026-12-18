@@ -13,7 +13,7 @@ To fly the real Betaflight firmware (arming checks, failsafe, GPS Rescue, your q
 For INAV (the 2.5" quad), see [INAV.md](INAV.md).
 
 **Trying other link-loss frames:** `frame` shows the SSC30KQ's built-in frames (what it sends the FC after
-250 ms and after 5 s without the station). `frame stab aux2=1500` or `frame fs aux2=1500 aux4=2001` changes
+250 ms and after 10 s without the station; 10 s is the 2.5" camera's setting, `--camera-config camera/config-stock.txt` for the stock 5 s). `frame stab aux2=1500` or `frame fs aux2=1500 aux4=2001` changes
 them for this session only (channels: roll pitch thr yaw aux1..aux12), `frame default` puts the real
 firmware's back. Use it to try what the camera *should* send before changing its firmware.
 
@@ -57,7 +57,7 @@ Type a command, then press Enter. The status line may overwrite what you type; t
 | `l 0` / `l 0.3` / `l 10` | random loss % on outbound video and telemetry (decimals allowed) |
 | `j <ms>` | random extra 0..ms delay on outbound video and telemetry; packets stay in order, like a real cellular link |
 | `jr <ms>` | same, but packets may arrive out of order: a worst case. The station has no jitter buffer, so the picture breaks up |
-| `bridge masina` / `stop` / `hold` | what the drone's bridge does when control stops. `masina` (default) copies the real camera firmware: after 250 ms centred sticks with throttle 1500 and the arm switch on, after 5 s AUX4 on as well, never stops. See DRONE-FIRMWARE.md |
+| `bridge masina` / `stop` / `hold` | what the drone's bridge does when control stops. `masina` (default) copies the real camera firmware: after 250 ms centred sticks with throttle 1500 and the arm switch on, after 10 s (the 2.5" camera; stock 5 s) AUX4 on as well, never stops. See DRONE-FIRMWARE.md |
 | `bridge reset` / `clock +N` | restart the drone bridge as the camera would on reboot / step the drone's clock N seconds, as NTP does |
 | `s` | poll the station's `/health` and print how old each timestamp is |
 | `r` | reset stall and jitter counters |

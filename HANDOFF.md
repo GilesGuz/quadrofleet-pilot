@@ -30,16 +30,16 @@ Read this first in a new chat. It says what exists, what was decided and why, an
 
 ## The camera (SSC30KQ, `masinaclient`)
 
-From the stock firmware image (the original QuadroFleet/OpenIPC defaults, not the owner's choices; the
-firmware actually on the quad has not been pulled yet): it forwards station frames to the FC, and when they
-stop it writes its own frames forever: after 250 ms sticks centred, throttle 1500, AUX1+AUX2 high; after 5 s
-the same plus AUX4 high; after 5 min it runs `gpio clear`. So **INAV never sees a receiver loss**. With the
-2.5" layout the 5 s frame arms a disarmed quad (AUX1 + AUX4 override) and climbs. See DRONE-FIRMWARE.md.
+The firmware on the 2.5" was pulled on Dec 18: the same `masinaclient` binary as the stock image, with the
+owner's `/root/config.txt` (see DRONE-FIRMWARE.md, `camera/config.txt`). It forwards station frames to the
+FC, and when they stop it writes its own frames forever: after 250 ms sticks centred, throttle 1500,
+AUX1+AUX2 high; after **10 s** (stock: 5 s) the same plus AUX4 high; after 5 min it runs `gpio clear`. So **INAV never sees a receiver loss**. With the
+2.5" layout the 10 s frame arms a disarmed quad (AUX1 + AUX4 override) and climbs. See DRONE-FIRMWARE.md.
 
 **Decision (sim comparison, Dec 11):** the better design is for the camera to **go silent** and let INAV's own
 failsafe run (`failsafe_procedure = RTH`, `failsafe_delay = 15`). It rode through handoffs, came home (or
 landed in place without a heading), never armed a quad on the ground, and stays in failsafe after the link
-returns until the sticks move. Needs a camera firmware change once the real firmware is pulled.
+returns until the sticks move. Needs a new or changed bridge on the camera (settings alone can't do it).
 
 ## What was built on `simulator`
 
@@ -101,8 +101,8 @@ channels. Test the buttons and an unplug on the bench with props off.
 
 ## Open items
 
-1. Pull the SSC30KQ firmware actually on the quad (owner forgot tools on Dec 11); compare its frames; then
-   change it to go silent on link loss.
+1. ~~Pull the SSC30KQ firmware actually on the quad~~ done Dec 18 (same binary, FAILSAFE_TIMEOUT 10 s).
+   Next: a bridge that goes silent on link loss.
 2. Weigh the 2.5" (`run-sim-inav.bat --mass <grams>`).
 3. A real `+QENG: "servingcell"` line from the camera, to confirm the field layout and SINR scale.
 4. Move the sim-only settings to the real quad once happy (CLI, then a fresh `diff all`).

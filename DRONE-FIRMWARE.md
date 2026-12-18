@@ -4,6 +4,35 @@ Source: a 16 MB flash dump of the SSC30KQ camera (`ssc30kq_1.bin`, OpenIPC 2.5.0
 built 2025-04-24). The dump itself is not in this repository. The writable overlay partition is empty, so
 everything below comes from the read-only image as built.
 
+## The camera actually on the 2.5" (flash dump, December 18, 2026)
+
+Pulled over SSH (`cat /dev/mtdblockN` for all five partitions, 16 MB in total, MD5-checked against the
+camera; kept by the owner, not in this repository). Partitions: boot 256 KB, env 64 KB, kernel 3 MB,
+rootfs 10 MB, rootfs_data 2.7 MB.
+
+- **boot, env, kernel and rootfs are byte-for-byte identical to the stock image above.** So `masinaclient`
+  is the same binary that was decompiled and run under qemu (MD5 `8b34445c751f1544c526d239ab09a20a`), and
+  everything in the sections below applies, with the settings in this list.
+- All of the owner's changes are in `rootfs_data` (the overlay, 20 files):
+
+| File | Stock | On the 2.5" |
+|---|---|---|
+| `/root/config.txt` (masinaclient) | `FAILSAFE_TIMEOUT=5000`, `host=10.10.0.8`, `HOVER_VALUE=1200` | **`FAILSAFE_TIMEOUT=10000`**, `host=operator`, no `HOVER_VALUE`, plus `CONTROL_PORT=2223`, `CAM_INFO_PORT=2224` (the defaults). `STABILIZE_TIMEOUT=250`, `LOCAL_TIMEOUT=300000`, `ELRS_SWITCH_PIN=0` unchanged. Copies: `camera/config.txt`, `camera/config-stock.txt` |
+| `/etc/hosts` | | `operator` = `10.253.0.3` (the station) |
+| `/etc/majestic.yaml` (video) | H.264, 20 fps, 4096 kbps, RTSP on, outgoing off | **H.265, 960x720, 60 fps, 1024 kbps VBR, main profile; RTSP off; outgoing UDP to `10.253.0.3:10900`** (NALU size 1200) |
+| WireGuard (`/etc/wireguard.conf`, `interfaces.d/wg0`) | placeholders | drone `10.253.0.2/24`, server `10.253.0.1`, endpoint port 51820, `AllowedIPs = 0.0.0.0/0`. Keys stay out of this repository |
+| `/etc/rc.local` | | waits up to 60 s for the modem (`usb0`), DHCP on it (up to 30 tries), `ifup wg0`, re-applies the WireGuard config every second until `10.253.0.1` answers (up to 120 s), then `killall -1 majestic` so video uses the tunnel |
+| `/etc/ntp.conf` | | unchanged, so the clock still steps at boot (finding 4) |
+
+**What this means for the 2.5":** the 250 ms frame (throttle 1500, AUX1 + AUX2 high) is unchanged. The
+AUX4-high frame comes at **10 s**, not 5 s. On the 2.5", AUX4 is the indoor **arming override**, not RTH,
+so a dropout on the ground while disarmed can still arm it with throttle 1500, now at 10 s. Changing the
+timeouts cannot make the camera go silent: before `STABILIZE_TIMEOUT` it repeats the pilot's **last**
+frame, so huge timeouts would hold the last sticks forever. "Go silent" needs a new or changed bridge.
+
+The simulator's `bridge masina` uses these settings by default; `--camera-config camera/config-stock.txt`
+for the stock 5 s.
+
 ## What runs on the camera
 
 | Piece | Where | What it does |
@@ -26,12 +55,13 @@ to the FC about every 24 ms (25 ms for the real one).
 - It writes the newest 26-byte station frame to the FC whenever 21 ms have passed since the last write,
   so about every 24 ms. It doesn't check the frame (no CRC, sequence or age check).
 - Before the station's first frame it writes 26 zero bytes.
-- **250 ms** after the last station frame it switches to a built-in frame. **5 s** after, to a second one:
+- **250 ms** after the last station frame it switches to a built-in frame. At `FAILSAFE_TIMEOUT` (stock
+  **5 s**; **10 s** on the 2.5") to a second one:
 
 | Built-in frame | Roll | Pitch | Throttle | Yaw | AUX1 | AUX2 | AUX3 | AUX4 |
 |---|---|---|---|---|---|---|---|---|
 | after 250 ms ("stabilize") | 1500 | 1500 | **1500** | 1500 | **2001** | 2001 | 991 | 991 |
-| after 5 s ("failsafe") | 1500 | 1500 | **1500** | 1500 | **2001** | 2001 | 991 | **2001** |
+| after 5 s / 10 s ("failsafe") | 1500 | 1500 | **1500** | 1500 | **2001** | 2001 | 991 | **2001** |
 
 - It **never stops writing**, so Betaflight never sees signal loss.
 - **300 s** after the last station frame it runs `gpio clear <ELRS_SWITCH_PIN>` through a shell on every
@@ -57,7 +87,7 @@ every FC maps it, and treat "AUX4 not mapped" as a pre-flight failure.
 ### 2. Throttle jumps to 1500 after 250 ms without control
 A gap of a quarter second, which a tower handoff or a fringe-signal stall can easily cause, swaps the
 pilot's throttle for 1500. On a quad that hovers near 30 to 40% throttle that is a hard climb: about
-8 m/s in the simulator, about 35 m before the AUX4 frame at 5 s. `HOVER_VALUE=1200` is read from the
+8 m/s in the simulator, about 35 m before the AUX4 frame at 5 s (about 75 m before it at the 2.5"'s 10 s). `HOVER_VALUE=1200` is read from the
 config and then thrown away, so it looks like it was meant for this.
 
 *Sim:* `sig bad` (handoff freezes of 150 to 400 ms) and watch the altitude jump. Or `ho 400`.
