@@ -116,8 +116,14 @@ pilot's last frame held, until the clock catches up.
 
 *Sim:* `bridge reset`, then `clock +400` before connecting the station.
 
-*Fix:* use `std::chrono::steady_clock` (CLOCK_MONOTONIC) for all timeouts. **Check on the board:** what
-GPIO 0 is connected to, and what driving it low does.
+*Fix:* use `std::chrono::steady_clock` (CLOCK_MONOTONIC) for all timeouts.
+
+*On the 2.5" (checked Dec 18):* the camera's clock reads the build time (Apr 24 2025) on the bench network;
+NTP hadn't corrected it after several minutes, so the ~600-day step happens later, over LTE. In the sim's
+copy of masinaclient a forward step while station frames are flowing has no effect; before the first frame
+or during a dropout it goes straight to the 300 s stage. **GPIO 0 is not connected on the 2.5"** (the board
+has only power, USB to the modem and the 2-wire FC UART), so `gpio clear 0` does nothing physical; the cost
+is a shell per loop pass on the camera until the station's frames arrive.
 
 ### 5. The 300 s stage launches a shell on every loop pass
 `system("gpio clear N")` runs on every pass of a loop that sleeps only a few milliseconds. Under emulation
