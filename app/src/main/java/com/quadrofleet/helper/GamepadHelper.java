@@ -101,7 +101,27 @@ public class GamepadHelper {
             result[i] = " ";
         }
 
+        // without a trustworthy heading the marks would point the wrong way: show none (HomeTracker)
+        if (!HomeTracker.headingTrusted()) return String.join("", result);
+        // within 5 m the direction to home is meaningless (and jumps around): no mark
+        if (HomeTracker.hasHome() && getHomeDistanceMeters() >= 5) {
+            long homeHeading = GamepadHelper.calculateAngle(
+                    FlightConfigService.getInstance().getFlightStatus().getLatitude(),
+                    FlightConfigService.getInstance().getFlightStatus().getLongitude(),
+                    HomeTracker.homeLat(), HomeTracker.homeLon());
+            int position = offsetPos(heading, homeHeading);
+            if (position >= 0) {
+                result[position] = homeSymbol;
+            } else if (calculateOffset(heading, homeHeading) < 0) {
+                result[0] = "<";                             // behind you: pinned to the side to turn to
+                result[1] = homeSymbol;
+            } else {
+                result[19] = homeSymbol;
+                result[20] = ">";
+            }
+        }
         FlightConfigService.getInstance().getFlightConfig().getMapPoints().forEach(point -> {
+            if (point.isHome() && HomeTracker.hasHome()) return;   // the arming point wins over a map "H"
             if (point.isTarget()) {
                 long targetHeading = GamepadHelper.calculateAngle(
                         FlightConfigService.getInstance().getFlightStatus().getLatitude(),
@@ -180,52 +200,16 @@ public class GamepadHelper {
         if (lat == 0 && lon == 0) {
             return 0;
         }
+        if (HomeTracker.hasHome()) {
+            return Math.round(haversineDistance(lat, lon, HomeTracker.homeLat(), HomeTracker.homeLon()));
+        }
 
         return getHomePoint()
                 .map(p -> Math.round(haversineDistance(lat, lon, p.getLatitude(), p.getLongitude())))
                 .orElse(0L);
     }
 
-    /**
-     * Calculates bearing in degrees (0..359) from current aircraft position to Home.
-     * Returns 0 if Home is not configured or GPS position is unavailable.
-     */
-    public static int getHomeBearingDeg() {
-        double lat = FlightConfigService.getInstance().getFlightStatus().getLatitude();
-        double lon = FlightConfigService.getInstance().getFlightStatus().getLongitude();
-        if (lat == 0 && lon == 0) {
-            return 0;
-        }
 
-        return getHomePoint()
-                .map(p -> {
-                    long b = calculateAngle(lat, lon, p.getLatitude(), p.getLongitude());
-                    int norm = (int) Math.floorMod(b, 360);
-                    return norm;
-                })
-                .orElse(0);
-    }
-
-    /**
-     * Simple 8-way arrow indicating where the target is relative to current heading.
-     * Uses unicode arrows to keep rendering lightweight.
-     */
-    public static String bearingArrow(double headingDeg, double targetBearingDeg) {
-        double offset = calculateOffset(headingDeg, targetBearingDeg); // [-180, 180)
-        double a = Math.abs(offset);
-
-        if (a < 15) return "↑";            // ahead
-        if (a > 165) return "↓";           // behind
-        if (offset > 0) {
-            if (a < 60) return "↗";
-            if (a < 120) return "→";
-            return "↘";
-        } else {
-            if (a < 60) return "↖";
-            if (a < 120) return "←";
-            return "↙";
-        }
-    }
 
     public static String generateCompassDirections(double degrees) {
         char[] directions = new char[21];

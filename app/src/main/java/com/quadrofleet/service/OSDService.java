@@ -2,6 +2,7 @@ package com.quadrofleet.service;
 
 import com.quadrofleet.helper.GamepadHelper;
 import com.quadrofleet.helper.HealthMonitor;
+import com.quadrofleet.helper.HomeTracker;
 import com.quadrofleet.model.FlightStatus;
 import javafx.application.Platform;
 import javafx.scene.control.Label;
@@ -200,17 +201,16 @@ public class OSDService {
     }
 
     private static String generateHomeLabel() {
-        // Home is taken from the configured map point of type "H".
+        // Home = where the aircraft armed (HomeTracker), else a map point of type "H". The direction is the
+        // "H" on the compass tape above; this line is the distance only.
+        HomeTracker.update();
+        boolean known = HomeTracker.hasHome() || GamepadHelper.getHomePoint().isPresent();
+        FlightStatus st = FlightConfigService.getInstance().getFlightStatus();
+        if (!known) return "HOME: --";
+        if (st.getLatitude() == 0 && st.getLongitude() == 0) return "HOME: -- (no GPS)";
         long distM = GamepadHelper.getHomeDistanceMeters();
-        if (distM <= 0) {
-            return "HOME: --";
-        }
-        int bearing = GamepadHelper.getHomeBearingDeg();
-        String arrow = GamepadHelper.bearingArrow(
-                FlightConfigService.getInstance().getFlightStatus().getYaw(),
-                bearing
-        );
-        return String.format(Locale.US, "HOME: %dm %s", distM, arrow);
+        String d = distM >= 1000 ? String.format(Locale.US, "%.2f km", distM / 1000.0) : distM + " m";
+        return "HOME: " + d + (HomeTracker.headingTrusted() ? "" : "  (no heading yet)");
     }
 
     private static String generatePitchRollLabel() {
