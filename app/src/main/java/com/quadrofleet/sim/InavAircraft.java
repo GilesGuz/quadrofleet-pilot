@@ -86,6 +86,11 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private volatile boolean armed;
     private volatile int armingFlags;
     private volatile String flightModeText = "";
+    // Freshness, per INAV connection: CRSF telemetry is only made from data INAV actually answered with
+    // recently. A frozen or reconnecting INAV sends nothing, like a frozen FC (GPT review #3).
+    private volatile long lastExchangeNs;
+    private volatile long lastStatusNs;
+    private static final long STALE_NS = 300_000_000L;
     private volatile long lastModeNs;
     private volatile long lastChannelsNs;
     private volatile long cycles;
@@ -180,11 +185,14 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
         byte[] f;
         while ((f = telemetryOut.poll()) != null) out.add(f);
         if (realTelemetry() || !mspConnected) return out;
+        long now = System.nanoTime();
+        if (lastExchangeNs == 0 || now - lastExchangeNs > STALE_NS) return out;   // INAV stalled: send nothing
         FlightModel.Snapshot snap = physics.snapshot(armed, "", "", 0);   // same conventions as the other modes
         out.add(CrsfTelemetry.attitude(Math.toRadians(snap.pitchDeg()), Math.toRadians(snap.rollDeg()),
                 Math.toRadians(snap.yawDeg())));
         if (telemetryTick % 4 == 0) {
-            out.add(CrsfTelemetry.flightMode(modeText()));
+            // the mode only from a status INAV gave on this connection, within the last 300 ms
+            if (lastStatusNs != 0 && now - lastStatusNs <= STALE_NS) out.add(CrsfTelemetry.flightMode(modeText()));
             if (gpsFeature) {
                 out.add(CrsfTelemetry.gps(snap.lat(), snap.lon(), snap.speedMs() * 3.6, snap.headingDeg(),
                         snap.altM(), gpsSats));
@@ -359,6 +367,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 }
                 byte[] eas = msp.request(MSP2_COMMON_SETTING, "nav_extra_arming_safety\0".getBytes(StandardCharsets.US_ASCII));
                 extraArmingSafety = eas == null || eas.length == 0 || eas[0] != 0;
+                lastExchangeNs = 0;
+                lastStatusNs = 0;
                 mspConnected = true;
                 physics.fcLinkUp = true;
                 lastError = "";
@@ -369,6 +379,10 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 runCycles(msp);
             } catch (IOException e) {
                 lastError = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+            } catch (RuntimeException e) {
+                // anything unexpected: report it and reconnect, never end the INAV link for the rest of the run
+                lastError = "unexpected " + e;
+                say.accept("INAV link error, reconnecting: " + e);
             } finally {
                 if (mspConnected) say.accept("INAV disconnected" + (lastError.isEmpty() ? "" : " (" + lastError + ")"));
                 mspConnected = false;
@@ -419,12 +433,14 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 lastMotorUs = us;
                 physics.setMotorCommands(cmd);
             }
+            lastExchangeNs = System.nanoTime();
             if (now - lastStatus >= 100_000_000L) {
                 lastStatus = now;
                 byte[] st = msp.request(MSP2_INAV_STATUS, new byte[0]);
                 if (st != null && st.length >= 13) {
                     armingFlags = ByteBuffer.wrap(st, 9, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
                     activeModes = java.util.Arrays.copyOfRange(st, 13, Math.max(13, st.length - 1));
+                    lastStatusNs = System.nanoTime();
                 }
                 byte[] rawGps = msp.request(MSP_RAW_GPS, new byte[0]);
                 if (rawGps != null && rawGps.length >= 2) {
@@ -627,6 +643,8 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
                 int size = (hdr[3] & 0xFF) | (hdr[4] & 0xFF) << 8;
                 byte[] p = in.readNBytes(size);
                 int crc = in.read();
+                // a reply cut off by INAV closing the socket (e.g. its restart) is a lost link, not a crash
+                if (p.length < size || crc < 0) throw new IOException("closed mid-reply");
                 byte[] all = new byte[5 + size];
                 System.arraycopy(hdr, 0, all, 0, 5);
                 System.arraycopy(p, 0, all, 5, size);
