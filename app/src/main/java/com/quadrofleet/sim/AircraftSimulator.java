@@ -395,6 +395,9 @@ public final class AircraftSimulator {
             b.append("RX waiting on :").append(cfg.controlPort);
         } else if (s.gapMs() > ControlReceiver.STALL_MS) {
             b.append(String.format(Locale.ROOT, "RX STALL %.1fs", s.gapMs() / 1000.0));
+        } else if (s.heldMs() > ControlReceiver.STALL_MS) {
+            // frames arriving, but the emulated link is holding them back (a tower handoff freeze)
+            b.append(String.format(Locale.ROOT, "RX HELD %.1fs", s.heldMs() / 1000.0));
         } else {
             b.append(String.format(Locale.ROOT, "RX %2dHz %4.1f+-%.1fms", s.hz(), s.meanIntervalMs(), s.jitterMs()));
         }

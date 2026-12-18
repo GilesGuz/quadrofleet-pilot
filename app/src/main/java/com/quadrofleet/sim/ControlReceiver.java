@@ -38,7 +38,8 @@ final class ControlReceiver implements AutoCloseable {
     private final double[] intervalsMs = new double[INTERVAL_WINDOW];
     private int intervalCount;
     private int intervalPos;
-    private long lastArrivalNs;
+    private long lastArrivalNs;     // last frame received from the station (socket)
+    private long lastDeliveredNs;   // last frame handed to the drone side (after the emulated link delay)
     private long stallCount;
     private long longestGapMs;
     private int[] lastMicros;
@@ -84,6 +85,7 @@ final class ControlReceiver implements AutoCloseable {
             // Arrival time for the RX rate / stall stats: taken here, when the packet reaches the sim, so the
             // stats show the station's sending and the link, not hiccups in the sim's own delay/decode thread.
             long arrivalNs = System.nanoTime();
+            recordArrival(arrivalNs);
             byte[] data = Arrays.copyOf(packet.getData(), packet.getLength());
             String source = packet.getAddress().getHostAddress() + ":" + packet.getPort();
             decoder.submit(impairment.delayMs() * 1_000_000L, () -> decode(data, source, arrivalNs), impairment.freezeUntilNs());
@@ -114,24 +116,32 @@ final class ControlReceiver implements AutoCloseable {
             malformed.incrementAndGet();
             return;
         }
-        long now = arrivalNs;
         frames.incrementAndGet();
         sink.accept(micros);
         synchronized (this) {
-            if (lastArrivalNs != 0) {
-                double gapMs = (now - lastArrivalNs) / 1e6;
-                intervalsMs[intervalPos] = gapMs;
-                intervalPos = (intervalPos + 1) % INTERVAL_WINDOW;
-                intervalCount = Math.min(intervalCount + 1, INTERVAL_WINDOW);
-                if (gapMs > STALL_MS) stallCount++;
-                longestGapMs = Math.max(longestGapMs, Math.round(gapMs));
-            }
-            lastArrivalNs = now;
-            arrivalsNs.addLast(now);
+            lastDeliveredNs = System.nanoTime();
             lastMicros = micros;
             lastRaw = ticks;
             lastSource = source;
         }
+    }
+
+    /**
+     * Rate, interval and stall statistics, counted when a frame reaches the sim (GPT review #4): a fixed link
+     * delay no longer looks like a stall, and frames still in the delay queue count. Frames dropped by an
+     * emulated blackout never get here, so a blackout still shows as a stall.
+     */
+    private synchronized void recordArrival(long now) {
+        if (lastArrivalNs != 0) {
+            double gapMs = (now - lastArrivalNs) / 1e6;
+            intervalsMs[intervalPos] = gapMs;
+            intervalPos = (intervalPos + 1) % INTERVAL_WINDOW;
+            intervalCount = Math.min(intervalCount + 1, INTERVAL_WINDOW);
+            if (gapMs > STALL_MS) stallCount++;
+            longestGapMs = Math.max(longestGapMs, Math.round(gapMs));
+        }
+        lastArrivalNs = now;
+        arrivalsNs.addLast(now);
     }
 
     synchronized Stats stats() {
@@ -147,7 +157,8 @@ final class ControlReceiver implements AutoCloseable {
             sd = Math.sqrt(sd / intervalCount);
         }
         long gapMs = lastArrivalNs == 0 ? -1 : (now - lastArrivalNs) / 1_000_000L;
-        return new Stats(arrivalsNs.size(), mean, sd, gapMs, stallCount, longestGapMs,
+        long heldMs = lastDeliveredNs == 0 ? -1 : (now - lastDeliveredNs) / 1_000_000L;
+        return new Stats(arrivalsNs.size(), mean, sd, gapMs, heldMs, stallCount, longestGapMs,
                 lastMicros, lastRaw, frames.get(), malformed.get(), processor.getErrorFrameCount(), lastSource);
     }
 
@@ -170,7 +181,8 @@ final class ControlReceiver implements AutoCloseable {
         socket.close();
     }
 
-    record Stats(int hz, double meanIntervalMs, double jitterMs, long gapMs, long stalls, long longestGapMs,
+    /** gapMs: since the last frame reached the sim; heldMs: since the last one was passed on to the drone. */
+    record Stats(int hz, double meanIntervalMs, double jitterMs, long gapMs, long heldMs, long stalls, long longestGapMs,
                  int[] micros, int[] raw, long frames, long malformed, int crcErrors, String source) {
     }
 }
