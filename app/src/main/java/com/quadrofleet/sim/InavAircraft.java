@@ -53,6 +53,7 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
     private static final int HITL_ENABLE = 1, HITL_SIMULATE_BATTERY = 1 << 1, HITL_MUTE_BEEPER = 1 << 2,
             HITL_HAS_NEW_GPS_DATA = 1 << 4, HITL_EXT_BATTERY_VOLTAGE = 1 << 5;
     private static final int GPS_FIX_3D = 2;
+    private long lockstepCarryNs;
     private final long cycleNs;                          // sensor/motor exchange period (--inav-hz, default 500)
     private volatile double worstGapMs, lastWorstGapMs;
     private static final long GPS_NS = 100_000_000;      // 10 Hz
@@ -418,7 +419,14 @@ final class InavAircraft implements SitlAircraft, TelemetrySource {
             long now = System.nanoTime();
             boolean gps = now - lastGps >= GPS_NS;
             if (gps) lastGps = now;
-            if (physics.lockstepSteps > 0) physics.stepFixed(physics.lockstepSteps);
+            if (physics.lockstepSteps > 0) {
+                // whole 1 ms steps, carrying the remainder, so sim time = exchanges x period at any rate
+                // (300 Hz used to give 0.9 s per second, 400 Hz 1.2 s: GPT review #6)
+                lockstepCarryNs += cycleNs;
+                int steps = (int) (lockstepCarryNs / 1_000_000L);
+                lockstepCarryNs -= steps * 1_000_000L;
+                if (steps > 0) physics.stepFixed(steps);
+            }
             byte[] reply = msp.request(MSP_SIMULATOR, simulatorPayload(physics.sensors(), gps));
             if (reply != null && reply.length >= 9) armed = (reply[8] & 64) != 0;
             byte[] motors = msp.request(MSP_MOTOR, new byte[0]);
