@@ -20,6 +20,11 @@ Read this first in a new chat. It says what exists, what was decided and why, an
   battery, camera + FlyFishRC M10 Mini GPS on the nose (GPS only, **no compass**). Weight 250-300 g (not
   weighed yet). Hovers at **1310** (measured by the owner; also its `nav_mc_hover_thr`). Its `diff all` is
   `inav/my-inav-diff.txt`.
+  - Wiring (owner, Dec 18): XT30 3S into the AIO; UART (2 wires) camera <-> FC; GPS 4 wires; the camera
+    board is powered from the AIO's **10V BEC pad** (10V/2A; shared ground with the FC). Planned: a Pololu
+    U3V40F12 12V step-up between the 10V pad and the camera, so camera + modem stay at 12 V when the 3S
+    sags below ~10.5 V (input 10 V is within its 1.3-12 V range; no reverse-polarity protection). The
+    camera board's GPIO 0 is not connected.
   - AUX1 = ARM. AUX2 middle = ALT HOLD (ANGLE always on). **AUX4 high = arming override** (logic conditions
     0/1): added for indoor tests without GPS lock. Nothing else on AUX3/AUX4 on the real quad yet.
   - EZ Tune is ON, so rates/PIDs/filters in the diff are EZ Tune's output.
