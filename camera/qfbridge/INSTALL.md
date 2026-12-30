@@ -7,7 +7,7 @@ controller sees a real receiver loss and runs its own failsafe. It never sends f
 before the station connects, no ARM-on / throttle-1500 frame, no AUX4 frame, no `gpio clear`. All timing uses
 the camera's uptime clock, so the date jumping at boot (NTP) can't trigger anything.
 
-Status: 1.3, reviewed twice, built and tested under emulation (December 30, 2026). **Not installed on a camera yet.**
+Status: 1.3, reviewed twice, built and tested under emulation (December 30, 2026).
 
 **Installed on the 2.5" on December 30, 2026 and bench-tested, props off** (INAV 8.0.0, `failsafe_procedure = DROP`,
 `failsafe_delay = 5`, LTE -80 dBm): UART opens at 420000 baud; starts by itself after a power cycle; motors stay
