@@ -70,6 +70,14 @@ public class VideoRelayService {
 
             byte[] buffer = new byte[65535];
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+            RtpReorder reorder = new RtpReorder();
+            RtpReorder.Sink toDecoder = (data, length) -> {
+                try {
+                    senderSocket.send(new DatagramPacket(data, length, localHost, INTERNAL_PORT));
+                } catch (java.io.IOException e) {
+                    if (running) logger.warning("Video relay send error: " + e.getMessage());
+                }
+            };
 
             while (running) {
                 try {
@@ -78,22 +86,19 @@ public class VideoRelayService {
                         targetIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
                         lastIpRefresh = now;
                     }
+                    int waitMs = reorder.waitMs(System.nanoTime());
+                    receiverSocket.setSoTimeout(waitMs > 0 ? waitMs : 250);
                     receiverSocket.receive(packet);
                     String senderIp = packet.getAddress().getHostAddress();
                     if (targetIp != null && !targetIp.equals(senderIp)) {
                         continue;
                     }
                     HealthMonitor.markVideoRtp(packet.getData(), packet.getLength());
-                    DatagramPacket relayPacket = new DatagramPacket(
-                            packet.getData(),
-                            packet.getLength(),
-                            localHost,
-                            INTERNAL_PORT
-                    );
-                    senderSocket.send(relayPacket);
+                    reorder.accept(packet.getData(), packet.getLength(), System.nanoTime(), toDecoder);
                     HealthMonitor.markVideoRelayPacket();
                 } catch (SocketTimeoutException timeout) {
-                    // Normal: allows periodic stop() checks.
+                    // Normal: allows periodic stop() checks, and gives up on a missing packet.
+                    reorder.poll(System.nanoTime(), toDecoder);
                 } catch (Exception e) {
                     if (!running) break;
                     logger.warning("Video relay loop error: " + e.getMessage());
