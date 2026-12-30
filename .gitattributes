@@ -10,3 +10,7 @@
 # Binary files should be left untouched
 *.jar           binary
 
+# Runs on the camera (Linux)
+/camera/qfbridge/S97qfbridge  text eol=lf
+/camera/qfbridge/*.sh         text eol=lf
+/camera/qfbridge/qfbridge     binary

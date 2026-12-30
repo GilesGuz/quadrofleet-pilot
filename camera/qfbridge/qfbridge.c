@@ -19,7 +19,8 @@
  *     trigger anything.
  *   - Control frames must be valid CRSF RC frames (address 0xC8, type 0x16, CRC8 ok); others are dropped.
  *   - A frame is written to the FC as soon as it arrives (masinaclient polled every ~24 ms).
- *   - at_command runs in a child with a 2 s limit, so a hung modem can't stop the status reports.
+ *   - at_command runs in a child with a 2 s limit and is never waited for, so a hung modem can't hold up
+ *     the control frames or the status reports.
  *   - No `gpio clear` (the 2.5"'s camera board has nothing on GPIO 0).
  *   - /tmp/qfbridge.status shows what it's doing (cat it over SSH).
  *
@@ -45,7 +46,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "qfbridge 1.0"
+#define VERSION "qfbridge 1.1"
 
 static const char *CONFIG = "/root/config.txt";
 static const char *UART_DEV = "/dev/ttyS2";
@@ -203,7 +204,8 @@ static void net_bytes(unsigned long long *rx, unsigned long long *tx) {
     fclose(f);
 }
 
-static pid_t at_pid = -1;
+static pid_t at_pid = -1;       /* the running at_command */
+static pid_t at_done = -1;      /* a finished or killed one, not reaped yet */
 static int at_fd = -1;
 static int64_t at_started;
 static char at_out[512];
@@ -211,12 +213,15 @@ static int at_len;
 
 static void start_at_command(void) {
     int p[2];
-    if (at_pid > 0 || pipe(p) != 0) return;
+    /* one at a time: a child stuck in the modem driver can't be killed, so don't pile more up behind it */
+    if (at_done > 0 && waitpid(at_done, NULL, WNOHANG) != 0) at_done = -1;
+    if (at_pid > 0 || at_done > 0 || pipe(p) != 0) return;
     pid_t pid = fork();
     if (pid == 0) {
+        setpgid(0, 0);                              /* own group, so its helpers can be killed with it */
+        signal(SIGPIPE, SIG_DFL);
         dup2(p[1], 1);
-        close(p[0]);
-        close(p[1]);
+        for (int fd = 3; fd < 64; fd++) close(fd);  /* not the UART or the sockets */
         execlp("at_command", "at_command", (char *)NULL);
         _exit(127);
     }
@@ -225,6 +230,7 @@ static void start_at_command(void) {
         close(p[0]);
         return;
     }
+    setpgid(pid, pid);
     fcntl(p[0], F_SETFL, O_NONBLOCK);
     at_pid = pid;
     at_fd = p[0];
@@ -236,8 +242,9 @@ static void finish_at_command(int sock, const struct sockaddr_in *info, int kill
     if (at_fd >= 0) close(at_fd);
     at_fd = -1;
     if (at_pid > 0) {
-        if (killed) kill(at_pid, SIGKILL);
-        waitpid(at_pid, NULL, 0);
+        kill(-at_pid, SIGKILL);                     /* its output is complete, or it ran out of time */
+        /* never block here: this loop also carries the control frames */
+        at_done = waitpid(at_pid, NULL, WNOHANG) == 0 ? at_pid : -1;
     }
     at_pid = -1;
     if (!killed) sendto(sock, at_out, at_len, 0, (const struct sockaddr *)info, sizeof *info);
@@ -259,6 +266,8 @@ int main(void) {
     int rx = socket(AF_INET, SOCK_DGRAM, 0);
     int tx = socket(AF_INET, SOCK_DGRAM, 0);
     int on = 1;
+    fcntl(rx, F_SETFL, O_NONBLOCK);                 /* no socket call may hold up the control frames */
+    fcntl(tx, F_SETFL, O_NONBLOCK);
     setsockopt(rx, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     struct sockaddr_in me = {0};
     me.sin_family = AF_INET;
