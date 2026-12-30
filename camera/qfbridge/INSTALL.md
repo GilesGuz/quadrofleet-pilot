@@ -7,7 +7,7 @@ controller sees a real receiver loss and runs its own failsafe. It never sends f
 before the station connects, no ARM-on / throttle-1500 frame, no AUX4 frame, no `gpio clear`. All timing uses
 the camera's uptime clock, so the date jumping at boot (NTP) can't trigger anything.
 
-Status: 1.2, reviewed, built and tested under emulation (December 30, 2026). **Not installed on a camera yet.**
+Status: 1.3, reviewed twice, built and tested under emulation (December 30, 2026). **Not installed on a camera yet.**
 
 | File | What |
 |---|---|
@@ -31,9 +31,15 @@ Status: 1.2, reviewed, built and tested under emulation (December 30, 2026). **N
   from home at 16.5 m until the battery runs out (and without the sim settings, ANGLE + throttle 1500: a climb).
 
 - **1.2, after an outside review** (`test/faults.py`, 1.1 against 1.2): a single late frame after a silence is
-  written once (was 15 times); frames that arrive together are cut to the newest; frames from any address but
+  written once (was 15 times; 1.3: only after 1 s of silence); frames that arrive together are cut to the newest; frames from any address but
   `host` are refused; a hung temperature read, status file or modem script no longer touches the control frames
   (separate process); a UART that can't be set to raw 420000 8N1 stays closed; a second copy can't start.
+- **1.3, after a second review** (`test/faults2.py`): the hold survives gaps up to 1 s. In 1.2 a disarm frame that
+  followed a gap over 0.3 s was sent once, and INAV ignores that if the link then stalls (SITL, 0.33 s gap, one
+  disarm frame, stall: motors off after 0.77 s in 1.2, 0.22 s in 1.3). The price: one late frame less than 1 s
+  after the loss can delay the failsafe by up to 0.3 s more. Also: frames that arrive while the UART is closed are
+  never sent later; a frame the UART didn't take is tried again; a baud rate more than 3% off is refused; a second
+  copy exits instead of waiting to take over.
 - **INAV SITL, `failsafe_procedure = DROP`, `failsafe_delay = 5`:** link gaps of 0.36 s and 0.6 s: keeps flying.
   Full loss: motors off after 1.07 s (0.77 s with `HOLD_MS=0`). One disarm frame, then a stall: motors off after
   0.22 s, but 0.78 s with `HOLD_MS=0` (INAV's `switch_disarm_delay` needs 0.25 s of live signal). So keep the hold.

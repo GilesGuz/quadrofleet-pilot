@@ -17,8 +17,9 @@
  *     (masinaclient sent ARM on + throttle 1500 from boot and after 250 ms of loss, and AUX4 high later.)
  *     The hold matters for DISARM: INAV wants the switch off for switch_disarm_delay (250 ms) with a live
  *     signal (a frame every 100 ms), so without repeats one disarm frame before a stall would not disarm.
- *   - After a silence, a frame is passed on once but not repeated until HOLD_EARN arrivals in a row, so one
- *     late frame from the network can't buy another HOLD_MS.
+ *   - After EARN_GAP (1 s, by then INAV has declared the link lost) without a frame, or after the UART was
+ *     closed, a frame is passed on once but not repeated until HOLD_EARN arrivals in a row, so one late frame
+ *     can't buy another HOLD_MS. Shorter gaps are normal on LTE and keep the hold, for the disarm case above.
  *   - Frames that arrive together (after an LTE stall) are cut down to the newest one.
  *   - All timing uses CLOCK_MONOTONIC, so the camera's clock stepping (NTP at boot, ~600 days) can't
  *     trigger anything.
@@ -56,7 +57,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "qfbridge 1.2"
+#define VERSION "qfbridge 1.3"
 
 static const char *CONFIG = "/root/config.txt";
 static const char *UART_DEV = "/dev/ttyS2";
@@ -68,7 +69,9 @@ static const char *STATUS_FILE = "/tmp/qfbridge.status";
 #define LATE_NS 30000000LL        /* ... once the next one is late (station sends every 20 ms) */
 #define STATUS_NS 500000000LL
 #define AT_LIMIT_NS 2000000000LL
-#define HOLD_EARN 3               /* arrivals in a row before the last frame may be repeated */
+#define HOLD_EARN 3               /* arrivals in a row before the last frame may be repeated ... */
+#define EARN_GAP_NS 1000000000LL  /* ... counted again from zero after this long without one */
+#define RETRY_LIMIT_NS 100000000LL /* a frame the UART didn't take is tried again for this long */
 #define MAX_DRAIN 512             /* datagrams looked at per wake-up */
 #define UART_GAP_NS 5000000LL     /* quiet time after a cut-off write, so the FC's parser starts over (it needs 1.1 ms) */
 #define UART_RETRY_NS 1000000000LL
@@ -85,7 +88,7 @@ enum { S_START, S_RESOLVE, S_PORT, S_WAITING, S_PILOT, S_HOLDING, S_SILENT };
 static const char *const STATE[] = {
     "STARTING",
     "NO ADDRESS (host can't be resolved, retrying)",
-    "PORT IN USE (is masinaclient or another qfbridge running?)",
+    "NO PORT (can't bind the control port, retrying)",
     "WAITING (no station frame yet, sending nothing)",
     "PILOT (forwarding station frames)",
     "HOLDING last station frame",
@@ -182,7 +185,11 @@ static int open_uart(void) {
         goto fail;
     }
     sh->uart_baud = (int)t.c_ospeed;                /* what the driver says it got; shown in the status */
-    ioctl(fd, TCFLSH, TCIOFLUSH);
+    if (t.c_ospeed < 420000 * 0.97 || t.c_ospeed > 420000 * 1.03) {
+        errno = ERANGE;
+        goto fail;
+    }
+    if (ioctl(fd, TCFLSH, TCIOFLUSH) != 0) goto fail;
     return fd;
 fail:;
     int e = errno;
@@ -209,21 +216,24 @@ static void close_uart(int64_t now, int err) {
     sh->uart_err = err;
 }
 
-static void write_frame(const uint8_t *f, int64_t now) {
-    if (uart < 0 || now < uart_quiet_until) return;
+/* 1: the UART took the whole frame */
+static int write_frame(const uint8_t *f) {
+    if (uart < 0 || now_ns() < uart_quiet_until) return 0;
     ssize_t n = write(uart, f, FRAME_LEN);
     if (n == FRAME_LEN) {
         sh->out++;
-        return;
+        return 1;
     }
+    if (n < 0 && errno == EINTR) return 0;
     sh->short_writes++;
-    if (n < 0 && errno != EAGAIN && errno != EINTR) {
-        close_uart(now, errno);
-        return;
+    if (n < 0 && errno != EAGAIN) {
+        close_uart(now_ns(), errno);
+        return 0;
     }
-    /* The driver's buffer is full: everything in it is old. Drop it, leave a gap, go on with a fresh frame. */
-    ioctl(uart, TCFLSH, TCOFLUSH);
-    uart_quiet_until = now + UART_GAP_NS;
+    /* The driver's buffer (4 KB, 0.1 s) is full: everything in it is old. Drop it, leave a gap, try again. */
+    if (ioctl(uart, TCFLSH, TCOFLUSH) != 0) close_uart(now_ns(), errno);
+    uart_quiet_until = now_ns() + UART_GAP_NS;
+    return 0;
 }
 
 static void forward_telemetry(int sock, const struct sockaddr_in *dst) {
@@ -300,10 +310,11 @@ static void start_at_command(void) {
     /* one at a time: a child stuck in the modem driver can't be killed, so don't pile more up behind it */
     if (at_done > 0 && reaped(at_done)) at_done = -1;
     if (at_pid > 0 || at_done > 0 || pipe(p) != 0) return;
-    pid_t pid = fork();
+    pid_t me = getpid(), pid = fork();
     if (pid == 0) {
         setpgid(0, 0);                              /* own group, so its helpers can be killed with it */
         prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != me) _exit(0);
         signal(SIGPIPE, SIG_DFL);
         dup2(p[1], 1);
         for (int fd = 3; fd < 64; fd++) close(fd);
@@ -353,6 +364,7 @@ static void write_status_file(void) {
     fprintf(f, "frames in %u, merged %u, bad %u, wrong sender %u%s\n", sh->in, sh->merged, sh->bad, sh->refused, refused);
     fprintf(f, "written to FC %u, cut off %u, telemetry datagrams %u\n", sh->out, sh->short_writes, sh->telemetry);
     if (sh->uart_open) fprintf(f, "uart %s: open, %d baud\n", UART_DEV, sh->uart_baud);
+    else if (sh->uart_err == ERANGE) fprintf(f, "uart %s: NOT OPEN, asked for 420000 baud and got %d\n", UART_DEV, sh->uart_baud);
     else fprintf(f, "uart %s: NOT OPEN%s%s\n", UART_DEV, sh->uart_err ? ", " : "", sh->uart_err ? strerror(sh->uart_err) : "");
     fprintf(f, "station %s (control %d, info %d), hold %ld ms, written at uptime %.0f s\n", host, control_port, info_port,
             hold_ms, now / 1e9);
@@ -409,6 +421,13 @@ static void on_signal(int s) {
     stop = 1;
 }
 
+/* Ends the status process and gives it a moment to go. It may be stuck, so never longer than that. */
+static void end_status_process(pid_t p) {
+    if (p <= 0) return;
+    kill(p, SIGKILL);
+    for (int i = 0; i < 20 && kill(p, 0) == 0; i++) usleep(5000);
+}
+
 int main(void) {
     struct sigaction sa = {0};
     sa.sa_handler = on_signal;                      /* no SA_RESTART: a signal ends poll() and sleep() */
@@ -426,7 +445,9 @@ int main(void) {
     }
     /* the status process starts first, so it has none of the control process's sockets or the UART */
     pid_t me_pid = getpid();
-    if (fork() == 0) status_process(me_pid);
+    pid_t sp = fork();
+    if (sp == 0) status_process(me_pid);
+    if (sp < 0) say("no status process: %s", strerror(errno));
     signal(SIGCHLD, SIG_IGN);                       /* if it dies only the status lines stop */
 
     struct sockaddr_in tel;
@@ -446,6 +467,11 @@ int main(void) {
     me.sin_port = htons(control_port);
     me.sin_addr.s_addr = htonl(INADDR_ANY);
     while (!stop && bind(rx, (struct sockaddr *)&me, sizeof me) != 0) {
+        if (errno == EADDRINUSE) {                  /* never wait to take over from another one */
+            say("port %d in use: masinaclient or another qfbridge is running", control_port);
+            end_status_process(sp);
+            return 1;
+        }
         sh->state = S_PORT;
         sleep(1);
     }
@@ -454,7 +480,8 @@ int main(void) {
     sh->state = S_WAITING;
 
     uint8_t last[FRAME_LEN];
-    int run = 0;                                    /* arrivals in a row since the start or the last silence */
+    int run = 0;                                    /* arrivals in a row, see HOLD_EARN */
+    int pending = 0;                                /* the UART hasn't taken the newest frame yet */
     int64_t last_rx = 0, last_try = 0;              /* last_rx 0: no frame yet */
     const int64_t hold_ns = hold_ms * 1000000LL;
 
@@ -464,11 +491,13 @@ int main(void) {
             uart = open_uart();
             sh->uart_open = uart >= 0;
             sh->uart_err = uart >= 0 ? 0 : errno;
-            uart_retry = now + UART_RETRY_NS;
+            uart_retry = now_ns() + UART_RETRY_NS;
         }
+        if (uart < 0) run = pending = 0;            /* what arrives while it is closed is never sent later */
 
         /* when to wake up next */
         int64_t wake = now + 100000000LL;
+        if (pending && now + UART_GAP_NS < wake) wake = now + UART_GAP_NS;
         if (run >= HOLD_EARN && now - last_rx < hold_ns) {
             int64_t r = last_try + REPEAT_NS;
             if (r < last_rx + LATE_NS) r = last_rx + LATE_NS;
@@ -502,20 +531,23 @@ int main(void) {
                 sh->bad++;
             }
         }
+        if (stop) break;
         if (got) {
-            if (!last_rx || now - last_rx > (hold_ns > LATE_NS ? hold_ns : LATE_NS)) run = 0;
+            if (!last_rx || now - last_rx >= EARN_GAP_NS) run = 0;
             if (run < HOLD_EARN) run++;
             sh->last_rx = last_rx = last_try = now;
-            write_frame(last, now);
+            pending = !write_frame(last);
         }
 
         /* hold: repeat the last frame through a short gap, then go silent */
         if (last_rx) {
+            now = now_ns();
             int64_t since = now - last_rx;
-            int holding = run >= HOLD_EARN && since >= LATE_NS && since < hold_ns;
-            if (holding && now - last_try >= REPEAT_NS) {
+            int holding = uart >= 0 && run >= HOLD_EARN && since >= LATE_NS && since < hold_ns;
+            if (since >= RETRY_LIMIT_NS) pending = 0;
+            if ((holding && now - last_try >= REPEAT_NS) || (pending && !got && now >= uart_quiet_until)) {
                 last_try = now;
-                write_frame(last, now);
+                pending = !write_frame(last);
             }
             sh->state = since <= 2 * REPEAT_NS ? S_PILOT : holding ? S_HOLDING : S_SILENT;
         }
@@ -534,6 +566,7 @@ int main(void) {
         if (uart >= 0 && (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) close_uart(now, EIO);
     }
     if (uart >= 0) close_uart(now_ns(), 0);         /* drops anything unsent; the FC sees a lost link */
+    end_status_process(sp);
     say("stopping");
     return 0;
 }

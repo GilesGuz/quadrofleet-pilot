@@ -11,7 +11,12 @@ start() {
     if pidof masinaclient >/dev/null; then echo "FAIL (masinaclient is running, stop it first)"; return 1; fi
     if pidof qfbridge >/dev/null; then echo "FAIL (already running)"; return 1; fi
     rm -f "$STATUS"
-    if start-stop-daemon -b -m -S -q -p "$PIDFILE" -x "$DAEMON"; then echo "OK"; else echo "FAIL"; return 1; fi
+    if start-stop-daemon -b -m -S -q -p "$PIDFILE" -x "$DAEMON"; then
+        sleep 1                                     # it exits at once if the control port is taken
+        if pidof qfbridge >/dev/null; then echo "OK"; return 0; fi
+    fi
+    echo "FAIL"
+    return 1
 }
 
 stop() {
