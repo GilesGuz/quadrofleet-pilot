@@ -83,6 +83,7 @@ public class VideoRelayService {
                     if (targetIp != null && !targetIp.equals(senderIp)) {
                         continue;
                     }
+                    HealthMonitor.markVideoRtp(packet.getData(), packet.getLength());
                     DatagramPacket relayPacket = new DatagramPacket(
                             packet.getData(),
                             packet.getLength(),

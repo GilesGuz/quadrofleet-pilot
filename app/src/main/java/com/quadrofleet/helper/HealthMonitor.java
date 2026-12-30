@@ -24,6 +24,40 @@ public final class HealthMonitor {
     public static void markTelemetryPacket() { lastTelemetryPacketMs.set(System.currentTimeMillis()); }
     public static void markOipcPacket() { lastOipcPacketMs.set(System.currentTimeMillis()); }
     public static void markVideoRelayPacket() { lastVideoRelayPacketMs.set(System.currentTimeMillis()); }
+
+    // RTP sequence numbers of the video as it arrives from the camera: what the link itself lost.
+    private static int rtpLast = -1;
+    private static long rtpReceived, rtpLost, rtpLate;
+
+    /** Counts one video packet from the camera (before the station does anything with it). */
+    public static synchronized void markVideoRtp(byte[] data, int length) {
+        if (length < 12 || (data[0] & 0xC0) != 0x80) return;
+        int seq = (data[2] & 0xFF) << 8 | data[3] & 0xFF;
+        rtpReceived++;
+        if (rtpLast >= 0) {
+            int step = seq - rtpLast & 0xFFFF;
+            if (step > 0xFC00) {        // arrived after a later one: it was counted as lost
+                rtpLate++;
+                if (rtpLost > 0) rtpLost--;
+                return;
+            }
+            if (step > 1 && step < 0x400) rtpLost += step - 1;   // larger: the camera restarted its stream
+        }
+        rtpLast = seq;
+    }
+
+    public static synchronized long getVideoPacketsLost() { return rtpLost; }
+
+    private static synchronized void resetVideoRtp() {
+        rtpLast = -1;
+        rtpReceived = rtpLost = rtpLate = 0;
+    }
+
+    private static synchronized String videoRtpJson() {
+        return ",\"videoPackets\":" + rtpReceived + ",\"videoPacketsLostOnLink\":" + rtpLost
+                + ",\"videoPacketsOutOfOrder\":" + rtpLate;
+    }
+
     public static void markVideoFrame() {
         lastVideoFrameMs.set(System.currentTimeMillis());
         lastVideoFrameNanos = System.nanoTime();
@@ -38,6 +72,7 @@ public final class HealthMonitor {
 
     /** Forgets the last video frame, so a new session starts at "no video yet". */
     public static void resetVideoFrameAge() {
+        resetVideoRtp();
         lastVideoFrameNanos = 0;
         LinkQuality.reset();
     }
@@ -58,6 +93,7 @@ public final class HealthMonitor {
                 + ",\"lastOipcPacketMs\":" + getLastOipcPacketMs()
                 + ",\"lastVideoRelayPacketMs\":" + getLastVideoRelayPacketMs()
                 + ",\"lastVideoFrameMs\":" + getLastVideoFrameMs()
+                + videoRtpJson()
                 + "}";
     }
 }

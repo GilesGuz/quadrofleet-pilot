@@ -294,8 +294,10 @@ public class App extends Application {
     ConfigLoader.getInstance().setProperty("controller.stream.target.ip", ip);
 
     // Build a GStreamer pipeline that reads from LOCAL UDP (relayed video)
+    // buffer-size: Windows gives a UDP socket 64 KB by default. The decoder runs on the thread that empties it, so
+    // the burst of a large keyframe overflowed it and the picture went grey until the next keyframe (1 s).
     String newPipeline =
-        "udpsrc port=" + VideoRelayService.INTERNAL_PORT + " ! " +
+        "udpsrc port=" + VideoRelayService.INTERNAL_PORT + " buffer-size=524288 ! " +
         "application/x-rtp, encoding-name=H265, payload=96 ! " +
         "rtph265depay ! h265parse ! avdec_h265 ! " +
         "videoconvert ! " +
