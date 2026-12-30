@@ -9,6 +9,12 @@ the camera's uptime clock, so the date jumping at boot (NTP) can't trigger anyth
 
 Status: 1.3, reviewed twice, built and tested under emulation (December 30, 2026). **Not installed on a camera yet.**
 
+**Installed on the 2.5" on December 30, 2026 and bench-tested, props off** (INAV 8.0.0, `failsafe_procedure = DROP`,
+`failsafe_delay = 5`, LTE -80 dBm): UART opens at 420000 baud; starts by itself after a power cycle; motors stay
+silent with no station; sticks, video and telemetry work; WireGuard switched off while armed: motors stop in about a
+second and stay off when it comes back; 0.4 s pause of qfbridge while armed: keeps idling; 2 s pause: motors stop and
+stay off with the arm switch still on, and re-arm after the switch is cycled. Not flown yet.
+
 | File | What |
 |---|---|
 | `qfbridge.c` | the source (one file, C) |
