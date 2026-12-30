@@ -4,3 +4,8 @@
 # Ignore Gradle build output directory
 build
 /.idea/*
+
+# WireGuard keys and camera flash dumps: this repo is public
+wireguard*.conf
+wg*.conf
+ssc30kq-dump*

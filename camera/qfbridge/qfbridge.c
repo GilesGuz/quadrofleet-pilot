@@ -2,7 +2,7 @@
  * qfbridge: a drop-in replacement for masinaclient on the QuadroFleet SSC30KQ camera.
  *
  * Same interface as masinaclient (QuadroFleet Masina, 2025-04-24), so the station needs no changes:
- *   - control frames from the station: UDP, any address, port CONTROL_PORT (2223), 26-byte CRSF RC frames
+ *   - control frames from the station: UDP, from `host`, port CONTROL_PORT (2223), 26-byte CRSF RC frames
  *   - to the FC: /dev/ttyS2, 420000 baud 8N1 (CRSF)
  *   - FC telemetry: read from the UART, sent to host:CONTROL_PORT (complete CRSF frames per datagram)
  *   - "INIT\0" to host:CONTROL_PORT at start
