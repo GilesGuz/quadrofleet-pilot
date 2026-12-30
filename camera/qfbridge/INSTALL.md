@@ -2,12 +2,12 @@
 
 A drop-in replacement for `masinaclient` on the SSC30KQ camera. Same ports, messages and settings file, so
 the station needs no changes. The difference: **when your frames stop, it stops too.** It repeats your last
-frame for `HOLD_MS` (default 300 ms, to ride through short gaps) and then sends nothing, so the flight
+frame for `HOLD_MS` (default 300 ms) and then sends nothing, so the flight
 controller sees a real receiver loss and runs its own failsafe. It never sends frames of its own: nothing
 before the station connects, no ARM-on / throttle-1500 frame, no AUX4 frame, no `gpio clear`. All timing uses
 the camera's uptime clock, so the date jumping at boot (NTP) can't trigger anything.
 
-Status: built and tested under emulation (December 18, 2026). **Not installed on a camera yet.**
+Status: 1.2, reviewed, built and tested under emulation (December 30, 2026). **Not installed on a camera yet.**
 
 | File | What |
 |---|---|
@@ -30,6 +30,16 @@ Status: built and tested under emulation (December 18, 2026). **Not installed on
   stops sending at 50 s. qfbridge: failsafe, RTH, landed at home. masinaclient, same flight: POS HOLD 29 m
   from home at 16.5 m until the battery runs out (and without the sim settings, ANGLE + throttle 1500: a climb).
 
+- **1.2, after an outside review** (`test/faults.py`, 1.1 against 1.2): a single late frame after a silence is
+  written once (was 15 times); frames that arrive together are cut to the newest; frames from any address but
+  `host` are refused; a hung temperature read, status file or modem script no longer touches the control frames
+  (separate process); a UART that can't be set to raw 420000 8N1 stays closed; a second copy can't start.
+- **INAV SITL, `failsafe_procedure = DROP`, `failsafe_delay = 5`:** link gaps of 0.36 s and 0.6 s: keeps flying.
+  Full loss: motors off after 1.07 s (0.77 s with `HOLD_MS=0`). One disarm frame, then a stall: motors off after
+  0.22 s, but 0.78 s with `HOLD_MS=0` (INAV's `switch_disarm_delay` needs 0.25 s of live signal). So keep the hold.
+- **What it can't see:** the 26-byte frame has no time or number in it, so a steady stream that is simply late
+  looks the same as a fresh one. That needs a change in the station too.
+
 ## Before installing: decide the FC's failsafe
 
 With qfbridge, **INAV's own failsafe settings decide what a link loss does.** Your 2.5"'s diff doesn't set
@@ -44,21 +54,21 @@ otherwise INAV lands in place. After the link returns INAV stays in failsafe unt
 Your flash dump (`ssc30kq-dump`) is the full backup. Then:
 
 ```
-scp -O qfbridge S97qfbridge root@192.168.2.45:/tmp/
-ssh root@192.168.2.45
+scp -O qfbridge S97qfbridge root@10.253.0.2:/tmp/
+ssh root@10.253.0.2
 ```
 
 On the camera:
 
 ```
 cp /tmp/qfbridge /usr/bin/qfbridge && chmod +x /usr/bin/qfbridge
-cp /tmp/S97qfbridge /etc/init.d/S97qfbridge && chmod +x /etc/init.d/S97qfbridge
+tr -d '\r' < /tmp/S97qfbridge > /etc/init.d/S97qfbridge && chmod +x /etc/init.d/S97qfbridge
 sha256sum /usr/bin/qfbridge
 /etc/init.d/S97masinaclient stop
 mv /etc/init.d/S97masinaclient /root/S97masinaclient.off
 grep -q HOLD_MS /root/config.txt || echo HOLD_MS=300 >> /root/config.txt
 /etc/init.d/S97qfbridge start
-sleep 2; cat /tmp/qfbridge.status
+sleep 2; /etc/init.d/S97qfbridge status
 ```
 
 `sha256sum` must print the value in `qfbridge.sha256`. `-O` is needed because the camera's SSH server only
@@ -84,4 +94,5 @@ Everything in `/root/config.txt` that masinaclient reads is unchanged (`HOLD_MS`
 | `CONTROL_PORT` | default 2223: station frames in, FC telemetry out |
 | `CAM_INFO_PORT` | default 2224: status line + modem line |
 | `HOLD_MS` | default 300, max 2000: how long to repeat the last frame before going silent |
+| `ANY_SOURCE` | `1` accepts control frames from any address; default: only from `host` |
 | `STABILIZE_TIMEOUT`, `FAILSAFE_TIMEOUT`, `LOCAL_TIMEOUT`, `ELRS_SWITCH_PIN`, `HOVER_VALUE` | not used |

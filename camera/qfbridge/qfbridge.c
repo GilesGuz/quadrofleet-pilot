@@ -12,15 +12,23 @@
  *
  * What is different (the reason it exists):
  *   - It never makes up frames. Before the station's first frame it sends nothing; when the station's frames
- *     stop it repeats the last one for HOLD_MS (default 300 ms, to ride through short gaps) and then goes
- *     SILENT, so the flight controller sees a real receiver loss and runs its own failsafe.
+ *     stop it repeats the last one for HOLD_MS (default 300 ms) and then goes SILENT, so the flight controller
+ *     sees a real receiver loss and runs its own failsafe.
  *     (masinaclient sent ARM on + throttle 1500 from boot and after 250 ms of loss, and AUX4 high later.)
+ *     The hold matters for DISARM: INAV wants the switch off for switch_disarm_delay (250 ms) with a live
+ *     signal (a frame every 100 ms), so without repeats one disarm frame before a stall would not disarm.
+ *   - After a silence, a frame is passed on once but not repeated until HOLD_EARN arrivals in a row, so one
+ *     late frame from the network can't buy another HOLD_MS.
+ *   - Frames that arrive together (after an LTE stall) are cut down to the newest one.
  *   - All timing uses CLOCK_MONOTONIC, so the camera's clock stepping (NTP at boot, ~600 days) can't
  *     trigger anything.
- *   - Control frames must be valid CRSF RC frames (address 0xC8, type 0x16, CRC8 ok); others are dropped.
+ *   - Control frames must be valid CRSF RC frames (address 0xC8, type 0x16, CRC8 ok) and come from `host`
+ *     (ANY_SOURCE=1 in config.txt turns the address check off); others are dropped.
  *   - A frame is written to the FC as soon as it arrives (masinaclient polled every ~24 ms).
- *   - at_command runs in a child with a 2 s limit and is never waited for, so a hung modem can't hold up
- *     the control frames or the status reports.
+ *   - The control process does nothing but sockets and the UART. Temperature, link rates, at_command, the
+ *     status file and the log run in a second process that it never waits for.
+ *   - If the UART can't be set up as raw 420000 8N1 it stays closed (retried every second).
+ *   - Only one can run: the control port is bound without SO_REUSEADDR.
  *   - No `gpio clear` (the 2.5"'s camera board has nothing on GPIO 0).
  *   - /tmp/qfbridge.status shows what it's doing (cat it over SSH).
  *
@@ -41,12 +49,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "qfbridge 1.1"
+#define VERSION "qfbridge 1.2"
 
 static const char *CONFIG = "/root/config.txt";
 static const char *UART_DEV = "/dev/ttyS2";
@@ -58,11 +68,36 @@ static const char *STATUS_FILE = "/tmp/qfbridge.status";
 #define LATE_NS 30000000LL        /* ... once the next one is late (station sends every 20 ms) */
 #define STATUS_NS 500000000LL
 #define AT_LIMIT_NS 2000000000LL
+#define HOLD_EARN 3               /* arrivals in a row before the last frame may be repeated */
+#define MAX_DRAIN 512             /* datagrams looked at per wake-up */
+#define UART_GAP_NS 5000000LL     /* quiet time after a cut-off write, so the FC's parser starts over (it needs 1.1 ms) */
+#define UART_RETRY_NS 1000000000LL
+#define TEL_GAP_NS 50000000LL     /* a telemetry frame that stops half way for this long is dropped */
 
 static char host[128] = "10.10.0.8";
 static int control_port = 2223, info_port = 2224;
 static long hold_ms = 300;
+static int any_source;
 static volatile sig_atomic_t stop;
+
+/* What the control process shows the status process (shared memory, for display only) */
+enum { S_START, S_RESOLVE, S_PORT, S_WAITING, S_PILOT, S_HOLDING, S_SILENT };
+static const char *const STATE[] = {
+    "STARTING",
+    "NO ADDRESS (host can't be resolved, retrying)",
+    "PORT IN USE (is masinaclient or another qfbridge running?)",
+    "WAITING (no station frame yet, sending nothing)",
+    "PILOT (forwarding station frames)",
+    "HOLDING last station frame",
+    "SILENT (station frames stopped: the FC's own failsafe decides)",
+};
+struct shared {
+    volatile int state, uart_open, uart_err, uart_baud;
+    volatile int64_t last_rx;
+    volatile uint32_t from, refused_from;
+    volatile unsigned in, bad, refused, merged, out, short_writes, telemetry;
+};
+static struct shared *sh;
 
 static int64_t now_ns(void) {
     struct timespec t;
@@ -106,6 +141,7 @@ static void read_config(void) {
         else if (!strcmp(k, "CONTROL_PORT")) control_port = atoi(v);
         else if (!strcmp(k, "CAM_INFO_PORT")) info_port = atoi(v);
         else if (!strcmp(k, "HOLD_MS")) hold_ms = atol(v);
+        else if (!strcmp(k, "ANY_SOURCE")) any_source = atoi(v);
         /* STABILIZE_TIMEOUT, FAILSAFE_TIMEOUT, LOCAL_TIMEOUT, ELRS_SWITCH_PIN, HOVER_VALUE: not used */
     }
     fclose(f);
@@ -125,29 +161,72 @@ static int resolve(struct sockaddr_in *a, int port) {
     return 0;
 }
 
+/* Raw 420000 8N1 or nothing: a port left with echo or line editing on would send the FC bytes of its own. */
 static int open_uart(void) {
-    int fd = open(UART_DEV, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    int fd = open(UART_DEV, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     struct termios2 t;
-    if (ioctl(fd, TCGETS2, &t) == 0) {
-        t.c_cflag &= ~(CBAUD | CSIZE | PARENB | CSTOPB | CRTSCTS);
-        t.c_cflag |= BOTHER | CS8 | CREAD | CLOCAL;
-        t.c_iflag = 0;
-        t.c_oflag = 0;
-        t.c_lflag = 0;
-        t.c_ispeed = t.c_ospeed = 420000;
-        t.c_cc[VMIN] = 0;
-        t.c_cc[VTIME] = 0;
-        if (ioctl(fd, TCSETS2, &t) != 0) say("warning: could not set 420000 baud on %s: %s", UART_DEV, strerror(errno));
+    if (ioctl(fd, TCGETS2, &t) != 0) goto fail;
+    t.c_cflag &= ~(CBAUD | (CBAUD << IBSHIFT) | CSIZE | PARENB | CSTOPB | CRTSCTS);
+    t.c_cflag |= BOTHER | CS8 | CREAD | CLOCAL;
+    t.c_iflag = 0;
+    t.c_oflag = 0;
+    t.c_lflag = 0;
+    t.c_ispeed = t.c_ospeed = 420000;
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 0;
+    if (ioctl(fd, TCSETS2, &t) != 0 || ioctl(fd, TCGETS2, &t) != 0) goto fail;
+    if (t.c_iflag || (t.c_oflag & OPOST) || (t.c_lflag & (ECHO | ICANON | ISIG)) ||
+        (t.c_cflag & (CSIZE | PARENB | CSTOPB | CRTSCTS)) != CS8) {
+        errno = EINVAL;
+        goto fail;
     }
+    sh->uart_baud = (int)t.c_ospeed;                /* what the driver says it got; shown in the status */
+    ioctl(fd, TCFLSH, TCIOFLUSH);
     return fd;
+fail:;
+    int e = errno;
+    close(fd);
+    errno = e;
+    return -1;
 }
+
+static int uart = -1;
+static int64_t uart_retry, uart_quiet_until;
 
 /* ---- FC telemetry: forward complete CRSF frames ---- */
 static uint8_t tbuf[512];
 static int tlen;
+static int64_t tel_last;
 
-static void forward_telemetry(int sock, const struct sockaddr_in *dst, long *sent) {
+static void close_uart(int64_t now, int err) {
+    ioctl(uart, TCFLSH, TCIOFLUSH);                 /* or close() waits for unsent bytes */
+    close(uart);
+    uart = -1;
+    uart_retry = now + UART_RETRY_NS;
+    tlen = 0;
+    sh->uart_open = 0;
+    sh->uart_err = err;
+}
+
+static void write_frame(const uint8_t *f, int64_t now) {
+    if (uart < 0 || now < uart_quiet_until) return;
+    ssize_t n = write(uart, f, FRAME_LEN);
+    if (n == FRAME_LEN) {
+        sh->out++;
+        return;
+    }
+    sh->short_writes++;
+    if (n < 0 && errno != EAGAIN && errno != EINTR) {
+        close_uart(now, errno);
+        return;
+    }
+    /* The driver's buffer is full: everything in it is old. Drop it, leave a gap, go on with a fresh frame. */
+    ioctl(uart, TCFLSH, TCOFLUSH);
+    uart_quiet_until = now + UART_GAP_NS;
+}
+
+static void forward_telemetry(int sock, const struct sockaddr_in *dst) {
     uint8_t out[512];
     int olen = 0, i = 0;
     while (tlen - i >= 4) {
@@ -155,7 +234,6 @@ static void forward_telemetry(int sock, const struct sockaddr_in *dst, long *sen
         if (len < 2 || len > 62) { i++; continue; }  /* not a frame start: resync */
         if (tlen - i < len + 2) break;               /* incomplete: wait for more */
         if (crc8(tbuf + i + 2, len - 1) != tbuf[i + len + 1]) { i++; continue; }
-        if (olen + len + 2 > (int)sizeof out) break;
         memcpy(out + olen, tbuf + i, len + 2);
         olen += len + 2;
         i += len + 2;
@@ -163,10 +241,10 @@ static void forward_telemetry(int sock, const struct sockaddr_in *dst, long *sen
     memmove(tbuf, tbuf + i, tlen - i);
     tlen -= i;
     if (tlen > 400) tlen = 0;                       /* garbage: start over */
-    if (olen > 0 && sendto(sock, out, olen, 0, (const struct sockaddr *)dst, sizeof *dst) > 0) (*sent)++;
+    if (olen > 0 && sendto(sock, out, olen, MSG_DONTWAIT, (const struct sockaddr *)dst, sizeof *dst) > 0) sh->telemetry++;
 }
 
-/* ---- status: temperature, link rates, modem line ---- */
+/* ---- status process: temperature, link rates, modem line, status file. Anything here may hang. ---- */
 static int read_temp(void) {
     FILE *f = fopen(TEMP_FILE, "r");
     int t = 0;
@@ -211,17 +289,24 @@ static int64_t at_started;
 static char at_out[512];
 static int at_len;
 
+/* 1 when the child is gone, 0 while it is still there */
+static int reaped(pid_t pid) {
+    pid_t r = waitpid(pid, NULL, WNOHANG);
+    return r == pid || (r < 0 && errno == ECHILD);
+}
+
 static void start_at_command(void) {
     int p[2];
     /* one at a time: a child stuck in the modem driver can't be killed, so don't pile more up behind it */
-    if (at_done > 0 && waitpid(at_done, NULL, WNOHANG) != 0) at_done = -1;
+    if (at_done > 0 && reaped(at_done)) at_done = -1;
     if (at_pid > 0 || at_done > 0 || pipe(p) != 0) return;
     pid_t pid = fork();
     if (pid == 0) {
         setpgid(0, 0);                              /* own group, so its helpers can be killed with it */
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
         signal(SIGPIPE, SIG_DFL);
         dup2(p[1], 1);
-        for (int fd = 3; fd < 64; fd++) close(fd);  /* not the UART or the sockets */
+        for (int fd = 3; fd < 64; fd++) close(fd);
         execlp("at_command", "at_command", (char *)NULL);
         _exit(127);
     }
@@ -243,11 +328,80 @@ static void finish_at_command(int sock, const struct sockaddr_in *info, int kill
     at_fd = -1;
     if (at_pid > 0) {
         kill(-at_pid, SIGKILL);                     /* its output is complete, or it ran out of time */
-        /* never block here: this loop also carries the control frames */
-        at_done = waitpid(at_pid, NULL, WNOHANG) == 0 ? at_pid : -1;
+        kill(at_pid, SIGKILL);
+        at_done = reaped(at_pid) ? -1 : at_pid;
     }
     at_pid = -1;
     if (!killed) sendto(sock, at_out, at_len, 0, (const struct sockaddr *)info, sizeof *info);
+}
+
+static void write_status_file(void) {
+    FILE *f = fopen(STATUS_FILE, "w");
+    if (!f) return;
+    int64_t now = now_ns();
+    char lastf[96] = "never", refused[96] = "";
+    struct in_addr a;
+    if (sh->last_rx) {
+        a.s_addr = sh->from;
+        snprintf(lastf, sizeof lastf, "%.1f s ago from %s", (now - sh->last_rx) / 1e9, inet_ntoa(a));
+    }
+    if (sh->refused) {
+        a.s_addr = sh->refused_from;
+        snprintf(refused, sizeof refused, " (last from %s, only %s may fly)", inet_ntoa(a), host);
+    }
+    fprintf(f, "%s\nstate: %s\nlast station frame: %s\n", VERSION, STATE[sh->state], lastf);
+    fprintf(f, "frames in %u, merged %u, bad %u, wrong sender %u%s\n", sh->in, sh->merged, sh->bad, sh->refused, refused);
+    fprintf(f, "written to FC %u, cut off %u, telemetry datagrams %u\n", sh->out, sh->short_writes, sh->telemetry);
+    if (sh->uart_open) fprintf(f, "uart %s: open, %d baud\n", UART_DEV, sh->uart_baud);
+    else fprintf(f, "uart %s: NOT OPEN%s%s\n", UART_DEV, sh->uart_err ? ", " : "", sh->uart_err ? strerror(sh->uart_err) : "");
+    fprintf(f, "station %s (control %d, info %d), hold %ld ms, written at uptime %.0f s\n", host, control_port, info_port,
+            hold_ms, now / 1e9);
+    fclose(f);
+}
+
+static void status_process(pid_t parent) {
+    prctl(PR_SET_PDEATHSIG, SIGKILL);               /* never outlives the control process */
+    if (getppid() != parent) _exit(0);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    int sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    struct sockaddr_in info;
+    int known = 0, last_state = -1;
+    unsigned long long rx0, tx0;
+    net_bytes(&rx0, &tx0);
+    int64_t t0 = now_ns(), next = t0 + STATUS_NS;
+    for (;;) {
+        int64_t now = now_ns();
+        int wait = (int)((next - now) / 1000000LL);
+        struct pollfd p = {at_fd, POLLIN, 0};
+        poll(&p, 1, wait < 0 ? 0 : wait > 100 ? 100 : wait);
+        now = now_ns();
+        if (at_fd >= 0 && (p.revents & (POLLIN | POLLHUP))) {
+            ssize_t n = read(at_fd, at_out + at_len, sizeof at_out - at_len);
+            if (n > 0) at_len += n;
+            if (n == 0 || at_len >= (int)sizeof at_out) finish_at_command(sock, &info, !known);
+        }
+        if (at_pid > 0 && now - at_started > AT_LIMIT_NS) finish_at_command(sock, &info, 1);
+        if (now < next) continue;
+        next = now + STATUS_NS;
+
+        if (sh->state != last_state) say("%s", STATE[last_state = sh->state]);
+        write_status_file();
+        if (!known && resolve(&info, info_port) == 0) known = 1;
+        unsigned long long rx, tx;
+        net_bytes(&rx, &tx);
+        double dt = (now - t0) / 1e9;
+        /* the totals drop when an interface goes away (modem unplugged) */
+        int rkb = rx >= rx0 && dt > 0 ? (int)((rx - rx0) / 1024.0 / dt + 0.5) : 0;
+        int tkb = tx >= tx0 && dt > 0 ? (int)((tx - tx0) / 1024.0 / dt + 0.5) : 0;
+        rx0 = rx;
+        tx0 = tx;
+        t0 = now;
+        char line[128];
+        int len = snprintf(line, sizeof line, "Temp: %d C, R: %d KB/s, T: %d KB/s, RSSI: 0, SNR: 0\n", read_temp(), rkb, tkb);
+        if (known) sendto(sock, line, len, 0, (struct sockaddr *)&info, sizeof info);
+        start_at_command();
+    }
 }
 
 static void on_signal(int s) {
@@ -256,162 +410,130 @@ static void on_signal(int s) {
 }
 
 int main(void) {
-    signal(SIGTERM, on_signal);
-    signal(SIGINT, on_signal);
+    struct sigaction sa = {0};
+    sa.sa_handler = on_signal;                      /* no SA_RESTART: a signal ends poll() and sleep() */
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
     read_config();
     say("%s: host %s, control port %d, info port %d, hold %ld ms then silent", VERSION, host, control_port,
          info_port, hold_ms);
 
-    int rx = socket(AF_INET, SOCK_DGRAM, 0);
-    int tx = socket(AF_INET, SOCK_DGRAM, 0);
-    int on = 1;
-    fcntl(rx, F_SETFL, O_NONBLOCK);                 /* no socket call may hold up the control frames */
-    fcntl(tx, F_SETFL, O_NONBLOCK);
-    setsockopt(rx, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    sh = mmap(NULL, sizeof *sh, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (sh == MAP_FAILED) {
+        say("no memory");
+        return 1;
+    }
+    /* the status process starts first, so it has none of the control process's sockets or the UART */
+    pid_t me_pid = getpid();
+    if (fork() == 0) status_process(me_pid);
+    signal(SIGCHLD, SIG_IGN);                       /* if it dies only the status lines stop */
+
+    struct sockaddr_in tel;
+    while (!stop && resolve(&tel, control_port) != 0) {
+        sh->state = S_RESOLVE;
+        sleep(1);
+    }
+    if (stop) return 0;
+    int tx = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    int rx = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (tx < 0 || rx < 0) {
+        say("no socket: %s", strerror(errno));
+        return 1;
+    }
     struct sockaddr_in me = {0};
     me.sin_family = AF_INET;
     me.sin_port = htons(control_port);
     me.sin_addr.s_addr = htonl(INADDR_ANY);
-    while (bind(rx, (struct sockaddr *)&me, sizeof me) != 0 && !stop) {
-        say("bind :%d failed (%s), retrying", control_port, strerror(errno));
+    while (!stop && bind(rx, (struct sockaddr *)&me, sizeof me) != 0) {
+        sh->state = S_PORT;
         sleep(1);
     }
-
-    struct sockaddr_in tel, info;
-    while (!stop && (resolve(&tel, control_port) != 0 || resolve(&info, info_port) != 0)) {
-        say("cannot resolve host '%s', retrying", host);
-        sleep(1);
-    }
+    if (stop) return 0;
     sendto(tx, "INIT", 5, 0, (struct sockaddr *)&tel, sizeof tel);   /* 'I','N','I','T',0 as masinaclient */
+    sh->state = S_WAITING;
 
-    int uart = -1;
-    int64_t uart_retry = 0;
     uint8_t last[FRAME_LEN];
-    int have_frame = 0;
-    int64_t last_rx = 0, last_write = 0, next_status = now_ns() + STATUS_NS, next_file = 0;
-    long frames_in = 0, frames_bad = 0, frames_out = 0, tel_sent = 0;
-    char source[64] = "-";
-    unsigned long long nrx0, ntx0;
-    net_bytes(&nrx0, &ntx0);
-    int64_t net_t0 = now_ns();
-    const char *state = "WAITING (no station frame yet, sending nothing)";
+    int run = 0;                                    /* arrivals in a row since the start or the last silence */
+    int64_t last_rx = 0, last_try = 0;              /* last_rx 0: no frame yet */
+    const int64_t hold_ns = hold_ms * 1000000LL;
 
     while (!stop) {
         int64_t now = now_ns();
         if (uart < 0 && now >= uart_retry) {
             uart = open_uart();
-            if (uart < 0) {
-                say("cannot open %s (%s), retrying", UART_DEV, strerror(errno));
-                uart_retry = now + 1000000000LL;
-            }
+            sh->uart_open = uart >= 0;
+            sh->uart_err = uart >= 0 ? 0 : errno;
+            uart_retry = now + UART_RETRY_NS;
         }
 
         /* when to wake up next */
-        int64_t wake = next_status;
-        if (have_frame && now - last_rx <= hold_ms * 1000000LL) {
-            int64_t r = last_write + REPEAT_NS;
+        int64_t wake = now + 100000000LL;
+        if (run >= HOLD_EARN && now - last_rx < hold_ns) {
+            int64_t r = last_try + REPEAT_NS;
             if (r < last_rx + LATE_NS) r = last_rx + LATE_NS;
             if (r < wake) wake = r;
         }
-        if (at_pid > 0 && at_started + AT_LIMIT_NS < wake) wake = at_started + AT_LIMIT_NS;
-        int timeout = (int)((wake - now) / 1000000LL);
-        if (timeout < 0) timeout = 0;
-        if (timeout > 100) timeout = 100;
-
-        struct pollfd p[3] = {{rx, POLLIN, 0}, {uart, POLLIN, 0}, {at_fd, POLLIN, 0}};
-        poll(p, 3, timeout);
+        int timeout = wake <= now ? 0 : (int)((wake - now + 999999LL) / 1000000LL);
+        struct pollfd p[2] = {{rx, POLLIN, 0}, {uart, POLLIN, 0}};
+        int ready = poll(p, 2, timeout);
+        if (stop) break;
+        if (ready < 0) continue;
         now = now_ns();
 
-        if (p[0].revents & POLLIN) {
+        /* station frames: take everything that is waiting, keep the newest good one */
+        int got = 0;
+        for (int i = 0; i < MAX_DRAIN && (p[0].revents & POLLIN); i++) {
             uint8_t b[256];
             struct sockaddr_in from;
             socklen_t fl = sizeof from;
-            ssize_t n = recvfrom(rx, b, sizeof b, 0, (struct sockaddr *)&from, &fl);
-            if (n == FRAME_LEN && b[0] == 0xC8 && b[1] == FRAME_LEN - 2 && b[2] == 0x16 &&
-                crc8(b + 2, FRAME_LEN - 3) == b[FRAME_LEN - 1]) {
+            ssize_t n = recvfrom(rx, b, sizeof b, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
+            if (n < 0) break;
+            if (!any_source && from.sin_addr.s_addr != tel.sin_addr.s_addr) {
+                sh->refused++;
+                sh->refused_from = from.sin_addr.s_addr;
+            } else if (n == FRAME_LEN && b[0] == 0xC8 && b[1] == FRAME_LEN - 2 && b[2] == 0x16 &&
+                       crc8(b + 2, FRAME_LEN - 3) == b[FRAME_LEN - 1]) {
                 memcpy(last, b, FRAME_LEN);
-                have_frame = 1;
-                last_rx = now;
-                frames_in++;
-                snprintf(source, sizeof source, "%s:%d", inet_ntoa(from.sin_addr), ntohs(from.sin_port));
-                if (uart >= 0 && write(uart, last, FRAME_LEN) == FRAME_LEN) frames_out++;
-                last_write = now;
-            } else if (n > 0) {
-                frames_bad++;
+                sh->in++;
+                sh->from = from.sin_addr.s_addr;
+                if (got++) sh->merged++;
+            } else {
+                sh->bad++;
             }
         }
+        if (got) {
+            if (!last_rx || now - last_rx > (hold_ns > LATE_NS ? hold_ns : LATE_NS)) run = 0;
+            if (run < HOLD_EARN) run++;
+            sh->last_rx = last_rx = last_try = now;
+            write_frame(last, now);
+        }
 
-        /* hold: repeat the last frame through short gaps, then go silent */
-        if (have_frame) {
+        /* hold: repeat the last frame through a short gap, then go silent */
+        if (last_rx) {
             int64_t since = now - last_rx;
-            if (since <= hold_ms * 1000000LL) {
-                state = since > 2 * REPEAT_NS ? "HOLDING last station frame" : "PILOT (forwarding station frames)";
-                if (since >= LATE_NS && now - last_write >= REPEAT_NS) {
-                    if (uart >= 0 && write(uart, last, FRAME_LEN) == FRAME_LEN) frames_out++;
-                    last_write = now;
-                }
-            } else {
-                state = "SILENT (station frames stopped: the FC's own failsafe decides)";
+            int holding = run >= HOLD_EARN && since >= LATE_NS && since < hold_ns;
+            if (holding && now - last_try >= REPEAT_NS) {
+                last_try = now;
+                write_frame(last, now);
             }
+            sh->state = since <= 2 * REPEAT_NS ? S_PILOT : holding ? S_HOLDING : S_SILENT;
         }
 
         if (uart >= 0 && (p[1].revents & POLLIN)) {
+            if (tlen && now - tel_last > TEL_GAP_NS) tlen = 0;
             ssize_t n = read(uart, tbuf + tlen, sizeof tbuf - tlen);
             if (n > 0) {
                 tlen += n;
-                forward_telemetry(tx, &tel, &tel_sent);
-            } else if (n == 0 || (n < 0 && errno != EAGAIN)) {
-                close(uart);
-                uart = -1;
-                uart_retry = now + 1000000000LL;
+                tel_last = now;
+                forward_telemetry(tx, &tel);
+            } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+                close_uart(now, n == 0 ? EIO : errno);
             }
         }
-        if (uart >= 0 && (p[1].revents & (POLLERR | POLLHUP))) {
-            close(uart);
-            uart = -1;
-            uart_retry = now + 1000000000LL;
-        }
-
-        if (at_fd >= 0 && (p[2].revents & (POLLIN | POLLHUP))) {
-            ssize_t n = read(at_fd, at_out + at_len, sizeof at_out - at_len);
-            if (n > 0) at_len += n;
-            if (n == 0 || at_len >= (int)sizeof at_out) finish_at_command(tx, &info, 0);
-        }
-        if (at_pid > 0 && now - at_started > AT_LIMIT_NS) finish_at_command(tx, &info, 1);
-
-        if (now >= next_status) {
-            next_status += STATUS_NS;
-            if (next_status < now) next_status = now + STATUS_NS;
-            unsigned long long nrx, ntx;
-            net_bytes(&nrx, &ntx);
-            double dt = (now - net_t0) / 1e9;
-            int rkb = dt > 0 ? (int)((nrx - nrx0) / 1024.0 / dt + 0.5) : 0;
-            int tkb = dt > 0 ? (int)((ntx - ntx0) / 1024.0 / dt + 0.5) : 0;
-            nrx0 = nrx;
-            ntx0 = ntx;
-            net_t0 = now;
-            char line[128];
-            int len = snprintf(line, sizeof line, "Temp: %d C, R: %d KB/s, T: %d KB/s, RSSI: 0, SNR: 0\n",
-                               read_temp(), rkb, tkb);
-            sendto(tx, line, len, 0, (struct sockaddr *)&info, sizeof info);
-            start_at_command();
-        }
-
-        if (now >= next_file) {
-            next_file = now + 1000000000LL;
-            char lastf[96] = "never";
-            if (have_frame) snprintf(lastf, sizeof lastf, "%.1f s ago from %s", (now - last_rx) / 1e9, source);
-            FILE *f = fopen(STATUS_FILE, "w");
-            if (f) {
-                fprintf(f, "%s\nstate: %s\nlast station frame: %s\nframes in %ld, rejected %ld, written to FC %ld, "
-                           "telemetry datagrams %ld\nstation: %s (control %d, info %d), uart %s, hold %ld ms\n",
-                        VERSION, state, lastf, frames_in, frames_bad, frames_out, tel_sent, host, control_port,
-                        info_port, uart >= 0 ? "open" : "NOT OPEN", hold_ms);
-                fclose(f);
-            }
-        }
+        if (uart >= 0 && (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) close_uart(now, EIO);
     }
+    if (uart >= 0) close_uart(now_ns(), 0);         /* drops anything unsent; the FC sees a lost link */
     say("stopping");
     return 0;
 }

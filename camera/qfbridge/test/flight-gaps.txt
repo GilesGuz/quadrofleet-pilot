@@ -1,0 +1,10 @@
+0 thr=988 aux1=1000 aux2=1000 aux3=1000 aux4=1000
+28 aux1=1900
+30 thr=1650
+32 thr=1500 aux2=1500
+36 stop
+36.36 start
+39 stop
+39.6 start
+43 last
+60 end
