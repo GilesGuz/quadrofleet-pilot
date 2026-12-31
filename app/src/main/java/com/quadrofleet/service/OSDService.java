@@ -59,23 +59,26 @@ public class OSDService {
     private Label compassTargetIcon;
     private Label homeLabel;
     private Label batteryLabel;
+    private Label cellLabel;
+    private static final com.quadrofleet.helper.CellVoltage CELL = new com.quadrofleet.helper.CellVoltage();
+    private static final String CELL_STYLE = "-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-font-size: 28px; "
+            + "-fx-effect: dropshadow(gaussian, black, 3, 0.8, 1, 1); -fx-text-fill: ";
 
     public OSDService() {
         THREAD = new Thread(this::refreshOSD);
     }
 
     private static String generateBatteryGSMInfo() {
-        long remainingInt = Math.round(FlightConfigService.getInstance().getFlightStatus().getRemaining());
-        String voltage = String.format(Locale.US, "%,.2fV", FlightConfigService.getInstance().getFlightStatus().getVoltage());
-        String current = String.format(Locale.US, "%,.2fA", FlightConfigService.getInstance().getFlightStatus().getCurrent());
-        String remaining = remainingInt + "%";
+        String voltage = String.format(Locale.US, "%,.1fV", FlightConfigService.getInstance().getFlightStatus().getVoltage());
+        String current = String.format(Locale.US, "%,.1fA", FlightConfigService.getInstance().getFlightStatus().getCurrent());
         String fuel = Math.round(FlightConfigService.getInstance().getFlightStatus().getFuel()) + "mAh";
         String boardTemperature = "Temp: " + String.format(Locale.US, "%d°C", FlightConfigService.getInstance().getFlightStatus().getBoardTemperature());
         String rx = "Rx: " + FlightConfigService.getInstance().getFlightStatus().getRxSpeed() + " KB/s";
         String tx = "Tx: " + FlightConfigService.getInstance().getFlightStatus().getTxSpeed() + " KB/s";
         String rssi = "RSSI: " + FlightConfigService.getInstance().getFlightStatus().getRssi();
         String snr = "SNR: " + FlightConfigService.getInstance().getFlightStatus().getSnr();
-        return "Bat: " + remaining + " " + fuel + " " + "\n" + voltage + " " + current + "\n\n" + boardTemperature + "\n" + rx + "\n" + tx + "\n" + rssi + "\n" + snr + "\n";
+        // No percentage: INAV works it out from mAh when the pack starts full, and the camera and modem aren't in that count
+        return (CELL.cells() > 0 ? CELL.cells() + "S " : "") + voltage + " " + current + "\n" + fuel + "\n\n" + boardTemperature + "\n" + rx + "\n" + tx + "\n" + rssi + "\n" + snr + "\n";
     }
 
     private static String generateCompassTargetIcons() {
@@ -315,8 +318,11 @@ public class OSDService {
         AnchorPane.setLeftAnchor(pitchLabel, 10.0);
 
         batteryLabel = createLabel("-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-text-fill: white;");
-        AnchorPane.setTopAnchor(batteryLabel, 10.0);
-        AnchorPane.setRightAnchor(batteryLabel, 10.0);
+        cellLabel = createLabel(CELL_STYLE + "white;");
+        javafx.scene.layout.VBox batteryBox = new javafx.scene.layout.VBox(cellLabel, batteryLabel);
+        batteryBox.setMouseTransparent(true);
+        AnchorPane.setTopAnchor(batteryBox, 6.0);
+        AnchorPane.setRightAnchor(batteryBox, 10.0);
 
         gpsLabel = createLabel("");
         AnchorPane.setBottomAnchor(gpsLabel, 10.0);
@@ -373,7 +379,7 @@ public class OSDService {
 
         overlayPane.getChildren().addAll(
                 videoStaleLabel, modeBannerBox, dateTimeLabel, armedStatusLabel, flightModeLabel, telemetryAgeLabel,
-                pitchLabel, batteryLabel, gpsLabel, gpsIcon,
+                pitchLabel, batteryBox, gpsLabel, gpsIcon,
                 compassDirectionLabel, compassTargetIcon, groundSpeedLabel,
                 homeLabel, altitudeLabel, distanceLabel, distanceIcon
         );
@@ -468,6 +474,9 @@ public class OSDService {
                 compassDirectionLabel.setText(generateCompassDirectionLabel());
                 compassTargetIcon.setText(generateCompassTargetIcons());
                 homeLabel.setText(generateHomeLabel());
+                CELL.update(FlightConfigService.getInstance().getFlightStatus().getVoltage(), System.nanoTime());
+                cellLabel.setText(CELL.text());
+                cellLabel.setStyle(CELL_STYLE + CELL.colour() + ";");
                 batteryLabel.setText(generateBatteryGSMInfo());
             });
 

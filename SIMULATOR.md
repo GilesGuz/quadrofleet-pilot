@@ -102,7 +102,7 @@ Failed handoffs are kept under 1.5 s so they trip the stage 1 failsafe (`!FS!`) 
 - **Arming:** AUX1 above 1500 µs arms only on a low-to-high edge with throttle below 1050 µs. It never arms if AUX1 is already high in the first frame received (Betaflight's ARMSWITCH rule).
 - **Mode string:** always `STAB`, ending with `*` while disarmed.
 - **Failsafe:** with no control for 300 ms the mode shows `!FS!`. After 1.5 s the aircraft disarms and falls (Betaflight "Drop") and needs an AUX1 toggle to re-arm.
-- **Battery:** drains slowly (`--cells`, `--capacity`).
+- **Battery:** drains slowly (`--cells`, `--capacity`). The station shows volts per cell: orange at 3.60, red at 3.50.
 
 **Packet loss is harsh on purpose:** plain UDP video has no error correction. At 10% loss almost every keyframe loses a packet, so the picture turns to grey smears and stays that way until the loss stops. That is how the real link would behave too.
 
