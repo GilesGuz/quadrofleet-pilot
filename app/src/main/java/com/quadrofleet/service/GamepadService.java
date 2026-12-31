@@ -110,7 +110,7 @@ public class GamepadService {
                 switch (evt.type) {
                     case SDL_CONTROLLERDEVICEADDED:
                         // Attempt to open the controller
-                        if (sdlJoyStick == null) {
+                        if (sdlJoyStick == null && !isVirtualJoystick(evt.jdevice.which)) {
                             sdlGameController = SDL_GameControllerOpen(evt.jdevice.which);
                             if (sdlGameController != null) {
                                 System.out.println("Gamepad connected: " + SDL_GameControllerName(sdlGameController));
@@ -132,7 +132,7 @@ public class GamepadService {
 
                     case SDL_JOYDEVICEADDED:
                         // Fallback to Joystick API if GameController API fails or for raw access
-                        if (sdlJoyStick == null) {
+                        if (sdlJoyStick == null && !isVirtualJoystick(evt.jdevice.which)) {
                             sdlJoyStick = SDL_JoystickOpen(evt.jdevice.which);
                             if (sdlJoyStick != null) {
                                 System.out.println("Joystick connected: " + SDL_JoystickName(sdlJoyStick));
@@ -171,6 +171,17 @@ public class GamepadService {
         SDL_Quit();
     }
     
+    /**
+     * vJoy (used by the laggy-sticks practice tool) stays in Windows' joystick list once installed. The station
+     * takes the first joystick it sees, so without this it could fly on vJoy instead of the radio.
+     */
+    static boolean isVirtualJoystick(int deviceIndex) {
+        String name = io.github.libsdl4j.api.joystick.SdlJoystick.SDL_JoystickNameForIndex(deviceIndex);
+        boolean virtual = name != null && name.toLowerCase(java.util.Locale.ROOT).contains("vjoy");
+        if (virtual) System.out.println("Ignoring virtual joystick: " + name);
+        return virtual;
+    }
+
     private void checkConnectedJoysticks() {
         // Helper to check if anything is plugged in at start
         int numJoysticks = io.github.libsdl4j.api.joystick.SdlJoystick.SDL_NumJoysticks();

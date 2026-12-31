@@ -131,5 +131,7 @@ tasks.register('simLauncher') {
         def java = simJavaLauncher.get().executablePath.asFile.absolutePath
         new File(dir, 'run-sim.bat').text = "@echo off\r\n\"${java}\" @\"${argsFile.absolutePath}\" " +
                 "com.quadrofleet.sim.AircraftSimulator --control-port ${simControlPort} %*\r\n"
+        new File(dir, 'laggy-sticks.bat').text = "@echo off\r\n\"${java}\" @\"${argsFile.absolutePath}\" " +
+                "com.quadrofleet.sim.LaggySticks %*\r\n"
     }
 }
