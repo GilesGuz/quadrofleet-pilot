@@ -2,9 +2,13 @@
 
 ## On the connect screen
 
-Each drone has a profile: name, IP address, pack size, battery type and number of cells (`auto` counts them).
-Pick one from the list, or type a new name to add one. Everything is saved when you press **CONNECT**, in
-`.quadrofleet/drones.properties` in your user folder. It stays on that PC and is never part of the repository.
+Pick your drone and press **CONNECT**. Its IP address, pack size, battery type and number of cells (`auto` counts
+them) are saved with it, behind **EDIT**. Type a new name to add a drone; it asks for those once.
+
+Each drone needs its own IP address on the VPN if two are ever switched on together.
+
+Profiles are kept in `.quadrofleet/drones.properties` in your user folder. They stay on that PC and are never part
+of the repository.
 
 Leave the pack size empty to see volts per cell only.
 

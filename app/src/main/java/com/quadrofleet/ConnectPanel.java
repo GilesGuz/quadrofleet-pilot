@@ -21,7 +21,7 @@ import javafx.util.StringConverter;
 
 import java.util.function.Consumer;
 
-/** The screen before connecting: which drone, its address and pack, and what the charger put back. */
+/** The screen before connecting: pick a drone and connect. Its address and pack are behind EDIT. */
 final class ConnectPanel extends VBox {
 
     private static final String AUTO = "auto";
@@ -44,6 +44,10 @@ final class ConnectPanel extends VBox {
     private final TextField charged = new TextField();
     private final VBox chargeBox = new VBox(6);
     private final Label message = new Label();
+    private final Label summary = new Label();
+    private final VBox details = new VBox(10);
+    private boolean shownSaved;
+    private final Button edit = small("EDIT", "#ADD8E6");
 
     ConnectPanel(Consumer<String> onConnect) {
         super(10);
@@ -65,9 +69,21 @@ final class ConnectPanel extends VBox {
         name.getEditor().setPromptText("type a name for a new drone");
         name.setOnAction(e -> {
             DroneProfile d = store.find(typedName());
-            if (d != null) show(d);
+            if (d != null) {
+                show(d);
+                shownSaved = true;
+            } else {                                       // a new drone: its details are needed once
+                if (shownSaved) {                          // and it doesn't get the last one's pack
+                    packSize.clear();
+                    cells.setValue(AUTO);
+                    message.setText("");
+                }
+                shownSaved = false;
+                showDetails(true);
+            }
         });
-        Button remove = small("REMOVE", "#ff8888");
+        edit.setOnAction(e -> showDetails(!details.isVisible()));
+        Button remove = small("REMOVE THIS DRONE", "#ff8888");
         remove.setOnAction(e -> removeDrone());
 
         ip.setPromptText("e.g., 10.253.0.2");
@@ -93,10 +109,13 @@ final class ConnectPanel extends VBox {
         Label video = new Label("VIDEO: UDP port " + VideoRelayService.INTERNAL_PORT + " (fixed)");
         video.setStyle("-fx-text-fill: #607d8b; -fx-font-size: 12px;");
 
-        HBox nameRow = row(captioned("DRONE", name), remove);
+        HBox nameRow = row(captioned("DRONE", name), edit);
+        summary.setStyle("-fx-text-fill: #8fb3c9; -fx-font-size: 12px;");
         HBox packRow = row(captioned("PACK SIZE (mAh)", packSize), captioned("BATTERY TYPE", chemistry), captioned("CELLS", cells));
         HBox.setHgrow(name, Priority.ALWAYS);
-        getChildren().addAll(title, nameRow, captioned("DRONE IP ADDRESS", ip), packRow, video, connect, chargeBox, message);
+        details.setAlignment(Pos.CENTER);
+        details.getChildren().addAll(captioned("DRONE IP ADDRESS", ip), packRow, video, remove);
+        getChildren().addAll(title, nameRow, summary, details, connect, chargeBox, message);
         buildChargeBox();
         refresh();
     }
@@ -136,6 +155,7 @@ final class ConnectPanel extends VBox {
         name.getItems().setAll(store.drones.stream().map(d -> d.name).toList());
         DroneProfile d = store.find(store.lastUsed);
         if (d == null && !store.drones.isEmpty()) d = store.drones.get(0);
+        boolean firstRun = d == null;
         if (d == null) {                                   // first run
             d = new DroneProfile();
             String configured = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
@@ -143,6 +163,8 @@ final class ConnectPanel extends VBox {
         }
         name.setValue(d.name);
         show(d);
+        shownSaved = !firstRun;
+        if (firstRun) showDetails(true);
         name.setDisable(battery.simulated());
         message.setText("");
     }
@@ -152,7 +174,24 @@ final class ConnectPanel extends VBox {
         packSize.setText(d.packMah > 0 ? "" + d.packMah : "");
         chemistry.setValue(d.chemistry);
         cells.setValue(d.cells > 0 ? d.cells + "S" : AUTO);
+        summary.setText((d.packMah > 0 ? d.packMah + " mAh " : "pack size not set, ") + d.chemistry
+                + (d.cells > 0 ? " " + d.cells + "S" : "") + "   |   " + d.ip);
+        showDetails(false);
         showPacks(d.name);
+    }
+
+    private void showDetails(boolean open) {
+        details.setVisible(open);
+        details.setManaged(open);
+        summary.setVisible(!open);
+        summary.setManaged(!open);
+        edit.setText(open ? "CLOSE" : "EDIT");
+        if (open) {                                        // one thing at a time, and it all has to fit
+            chargeBox.setVisible(false);
+            chargeBox.setManaged(false);
+        } else {
+            showPacks(typedName());
+        }
     }
 
     private void showPacks(String drone) {
@@ -172,6 +211,7 @@ final class ConnectPanel extends VBox {
         // trimmed: a stray space made the station filter out every telemetry packet from the drone
         String address = ip.getText() == null ? "" : ip.getText().trim();
         if (address.isEmpty()) {
+            showDetails(true);
             message.setText("Enter the drone's IP address.");
             return;
         }
@@ -185,6 +225,7 @@ final class ConnectPanel extends VBox {
                 mah = -1;
             }
             if (mah < 50 || mah > 100_000) {
+                showDetails(true);
                 message.setText("Pack size should be a number of mAh, like 650. Leave it empty to see volts only.");
                 return;
             }
