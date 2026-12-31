@@ -79,7 +79,7 @@ public class OSDService {
         String tx = "Tx: " + FlightConfigService.getInstance().getFlightStatus().getTxSpeed() + " KB/s";
         String rssi = "RSSI: " + FlightConfigService.getInstance().getFlightStatus().getRssi();
         String snr = "SNR: " + FlightConfigService.getInstance().getFlightStatus().getSnr();
-        // INAV's own percentage is not used: with a full pack it goes by an mAh count that misses the camera and modem
+        // INAV's own percentage is not used: it trusts its current sensor and the label, or the volts as if at rest
         return (battery.cell().cells() > 0 ? battery.cell().cells() + "S " : "") + voltage + " " + current + "\n" + used + "\n\n" + boardTemperature + "\n" + rx + "\n" + tx + "\n" + rssi + "\n" + snr + "\n";
     }
 

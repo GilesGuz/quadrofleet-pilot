@@ -4,7 +4,7 @@ import java.util.Locale;
 
 /**
  * Turns the pack voltage from telemetry into volts per cell, so 2S, 3S and 6S packs all read the same way.
- * Telemetry doesn't say how many cells there are, so unless the drone's profile does they are counted the way INAV
+ * Telemetry doesn't say how many cells there are, so unless they were picked on the connect screen they are counted the way INAV
  * does it (4.25 V per cell), and the count is kept while the voltage sags. Smoothed over about a second.
  * If INAV already sends cell voltage (report_cell_voltage = ON) the value passes through as one cell.
  */

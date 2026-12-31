@@ -2,64 +2,55 @@ package com.quadrofleet.battery;
 
 import com.quadrofleet.model.FlightStatus;
 
+import java.nio.file.Path;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
-/** Connects the battery math to telemetry, the display and the saved profiles. Use from the JavaFX thread. */
+/** Connects the battery math to telemetry, the display and the connect screen. Use from the JavaFX thread. */
 public final class BatteryService {
 
     private static final long SAVE_EVERY_NS = 15_000_000_000L;
     private static BatteryService instance;
 
-    private final DroneStore store;
-    private final boolean saving;
+    private final BatterySetup setup;
+    private final Path file;                           // null: a simulator run, nothing is saved
     private final ExecutorService saver = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "drone-profiles");
+        Thread t = new Thread(r, "battery-setup");
         t.setDaemon(true);
         return t;
     });
-    private DroneProfile drone = new DroneProfile();
-    private BatteryMonitor monitor = new BatteryMonitor(drone, null);
+    private BatteryMonitor monitor;
     private long lastSaveNs = System.nanoTime();
+    private Properties saved;
 
-    private BatteryService(DroneStore store, boolean saving) {
-        this.store = store;
-        this.saving = saving;
+    private BatteryService(BatterySetup setup, Path file) {
+        this.setup = setup;
+        this.file = file;
+        this.monitor = new BatteryMonitor(setup);
     }
 
     public static synchronized BatteryService getInstance() {
-        if (instance == null) instance = new BatteryService(new DroneStore(DroneStore.defaultFile()), true);
+        if (instance == null) {
+            Path f = BatterySetup.defaultFile();
+            instance = new BatteryService(BatterySetup.load(f), f);
+        }
         return instance;
     }
 
-    /** For single-PC simulator runs: nothing is read from or written to the real drones' profiles. */
-    public static synchronized void useSimulatorProfile(DroneProfile simulated) {
-        DroneStore s = new DroneStore(java.nio.file.Path.of("no-such-folder", "none"));
-        s.drones.add(simulated);
-        s.lastUsed = simulated.name;
-        instance = new BatteryService(s, false);
+    /** For single-PC simulator runs: the values for the real drone are neither read nor changed. */
+    public static synchronized void useSimulator(BatterySetup simulated) {
+        instance = new BatteryService(simulated, null);
     }
 
-    public DroneStore store() {
-        return store;
+    public BatterySetup setup() {
+        return setup;
     }
 
-    public boolean simulated() {
-        return !saving;
-    }
-
-    public DroneProfile drone() {
-        return drone;
-    }
-
-    /** A new connection to this drone. */
-    public void begin(DroneProfile d) {
-        end();
-        drone = d;
-        store.lastUsed = d.name;
-        var packs = store.packsOf(d.name);
-        monitor = new BatteryMonitor(d, packs.isEmpty() ? null : packs.get(0));
+    /** A new connection, with what is in {@link #setup()} now. */
+    public void begin() {
+        monitor = new BatteryMonitor(setup);
         save();
     }
 
@@ -70,29 +61,25 @@ public final class BatteryService {
             FlightStatus.ArmState a = s.getArmState();
             monitor.update(s.getVoltage(), s.getCurrent(), s.getFuel(),
                     a == FlightStatus.ArmState.UNKNOWN ? null : a == FlightStatus.ArmState.ARMED, at);
-            keepPack();
         }
         if (System.nanoTime() - lastSaveNs > SAVE_EVERY_NS) save();
         return monitor;
     }
 
-    private void keepPack() {
-        PackUse p = monitor.pack();
-        if (p != null && (store.packs.isEmpty() || store.packs.get(0) != p)) store.remember(p);
-    }
-
+    /** The session is over. */
     public void end() {
-        keepPack();
-        monitor.endSession();
-        monitor = new BatteryMonitor(drone, null);   // or a pack entered as charged would be kept again next time
         save();
+        monitor = new BatteryMonitor(setup);
     }
 
-    public void save() {
+    private void save() {
         lastSaveNs = System.nanoTime();
-        if (!saving) return;
-        Properties p = store.snapshot();
-        saver.execute(() -> store.write(p));
+        String pack = monitor.packSummary();
+        if (!pack.isEmpty()) setup.lastPack = pack;
+        Properties p = setup.snapshot();
+        if (file == null || p.equals(saved)) return;
+        saved = p;
+        saver.execute(() -> BatterySetup.write(p, file));
     }
 
     /** On the way out: wait briefly for the last save. */
@@ -100,7 +87,7 @@ public final class BatteryService {
         end();
         saver.shutdown();
         try {
-            saver.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS);
+            saver.awaitTermination(2, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
