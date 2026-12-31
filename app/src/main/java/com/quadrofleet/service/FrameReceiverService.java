@@ -123,6 +123,7 @@ public class FrameReceiverService {
             FlightConfigService.getInstance().getFlightStatus().setCurrent(batteryFrame.getCurrent());
             FlightConfigService.getInstance().getFlightStatus().setFuel(batteryFrame.getFuel());
             FlightConfigService.getInstance().getFlightStatus().setRemaining(batteryFrame.getRemaining());
+            FlightConfigService.getInstance().getFlightStatus().markBattery();
         } else if (frame instanceof FlightModeFrame) {
             FlightModeFrame flightModeFrame = (FlightModeFrame) frame;
             FlightModeDecoder.Decoded mode = FlightModeDecoder.decode(flightModeFrame.getMode());

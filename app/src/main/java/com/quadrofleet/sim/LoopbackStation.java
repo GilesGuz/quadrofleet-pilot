@@ -28,6 +28,12 @@ public final class LoopbackStation {
         System.out.println("[loopback] QuadroFleet station: control -> 127.0.0.1:" + port
                 + " (simulator), telemetry <- :" + config.getProperty("telemetry.stream.receiver.port")
                 + ", OpenIPC <- :" + config.getProperty("oipc.stream.receiver.port") + ", video <- :10900");
+        com.quadrofleet.battery.DroneProfile simulated = new com.quadrofleet.battery.DroneProfile();
+        simulated.name = "Simulator";
+        simulated.ip = "127.0.0.1";
+        simulated.packMah = 650;
+        simulated.standbyWatts = 0;             // the simulated current is the whole aircraft's
+        com.quadrofleet.battery.BatteryService.useSimulatorProfile(simulated);
         App.main(args);
     }
 }

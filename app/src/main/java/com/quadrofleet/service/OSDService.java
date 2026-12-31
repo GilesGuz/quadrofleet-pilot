@@ -60,25 +60,27 @@ public class OSDService {
     private Label homeLabel;
     private Label batteryLabel;
     private Label cellLabel;
-    private static final com.quadrofleet.helper.CellVoltage CELL = new com.quadrofleet.helper.CellVoltage();
-    private static final String CELL_STYLE = "-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-font-size: 28px; "
+    private Label chargeLabel;
+    private static final String CHARGE_STYLE = "-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-font-size: 20px; "
+            + "-fx-padding: 0 10 0 10; -fx-effect: dropshadow(gaussian, black, 3, 0.8, 1, 1); -fx-text-fill: ";
+    private static final String CELL_STYLE = "-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-font-size: 28px; -fx-padding: 6 10 0 10; "
             + "-fx-effect: dropshadow(gaussian, black, 3, 0.8, 1, 1); -fx-text-fill: ";
 
     public OSDService() {
         THREAD = new Thread(this::refreshOSD);
     }
 
-    private static String generateBatteryGSMInfo() {
+    private static String generateBatteryGSMInfo(com.quadrofleet.battery.BatteryMonitor battery) {
         String voltage = String.format(Locale.US, "%,.1fV", FlightConfigService.getInstance().getFlightStatus().getVoltage());
         String current = String.format(Locale.US, "%,.1fA", FlightConfigService.getInstance().getFlightStatus().getCurrent());
-        String fuel = Math.round(FlightConfigService.getInstance().getFlightStatus().getFuel()) + "mAh";
+        String used = battery.usedMah() + " mAh used";
         String boardTemperature = "Temp: " + String.format(Locale.US, "%d°C", FlightConfigService.getInstance().getFlightStatus().getBoardTemperature());
         String rx = "Rx: " + FlightConfigService.getInstance().getFlightStatus().getRxSpeed() + " KB/s";
         String tx = "Tx: " + FlightConfigService.getInstance().getFlightStatus().getTxSpeed() + " KB/s";
         String rssi = "RSSI: " + FlightConfigService.getInstance().getFlightStatus().getRssi();
         String snr = "SNR: " + FlightConfigService.getInstance().getFlightStatus().getSnr();
-        // No percentage: INAV works it out from mAh when the pack starts full, and the camera and modem aren't in that count
-        return (CELL.cells() > 0 ? CELL.cells() + "S " : "") + voltage + " " + current + "\n" + fuel + "\n\n" + boardTemperature + "\n" + rx + "\n" + tx + "\n" + rssi + "\n" + snr + "\n";
+        // INAV's own percentage is not used: with a full pack it goes by an mAh count that misses the camera and modem
+        return (battery.cell().cells() > 0 ? battery.cell().cells() + "S " : "") + voltage + " " + current + "\n" + used + "\n\n" + boardTemperature + "\n" + rx + "\n" + tx + "\n" + rssi + "\n" + snr + "\n";
     }
 
     private static String generateCompassTargetIcons() {
@@ -317,9 +319,10 @@ public class OSDService {
         AnchorPane.setBottomAnchor(pitchLabel, 10.0);
         AnchorPane.setLeftAnchor(pitchLabel, 10.0);
 
-        batteryLabel = createLabel("-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-text-fill: white;");
+        batteryLabel = createLabel("-fx-font-family: 'Monospaced'; -fx-font-weight: bold; -fx-font-size: 16px; -fx-padding: 4 10 10 10; -fx-text-fill: white;");
         cellLabel = createLabel(CELL_STYLE + "white;");
-        javafx.scene.layout.VBox batteryBox = new javafx.scene.layout.VBox(cellLabel, batteryLabel);
+        chargeLabel = createLabel(CHARGE_STYLE + "white;");
+        javafx.scene.layout.VBox batteryBox = new javafx.scene.layout.VBox(cellLabel, chargeLabel, batteryLabel);
         batteryBox.setMouseTransparent(true);
         AnchorPane.setTopAnchor(batteryBox, 6.0);
         AnchorPane.setRightAnchor(batteryBox, 10.0);
@@ -474,10 +477,16 @@ public class OSDService {
                 compassDirectionLabel.setText(generateCompassDirectionLabel());
                 compassTargetIcon.setText(generateCompassTargetIcons());
                 homeLabel.setText(generateHomeLabel());
-                CELL.update(FlightConfigService.getInstance().getFlightStatus().getVoltage(), System.nanoTime());
-                cellLabel.setText(CELL.text());
-                cellLabel.setStyle(CELL_STYLE + CELL.colour() + ";");
-                batteryLabel.setText(generateBatteryGSMInfo());
+                com.quadrofleet.battery.BatteryMonitor battery = com.quadrofleet.battery.BatteryService.getInstance()
+                        .poll(FlightConfigService.getInstance().getFlightStatus());
+                cellLabel.setText(battery.cell().text());
+                cellLabel.setStyle(CELL_STYLE + battery.cell().colour() + ";");
+                String charge = battery.text();
+                chargeLabel.setText(charge);
+                chargeLabel.setVisible(!charge.isEmpty());
+                chargeLabel.setManaged(!charge.isEmpty());
+                chargeLabel.setStyle(CHARGE_STYLE + battery.colour() + ";");
+                batteryLabel.setText(generateBatteryGSMInfo(battery));
             });
 
             try {

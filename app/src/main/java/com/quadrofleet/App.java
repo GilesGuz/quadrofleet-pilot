@@ -11,7 +11,6 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
-import javafx.scene.control.TextField;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.PixelWriter;
@@ -31,7 +30,7 @@ public class App extends Application {
 
     private Pipeline pipeline;
     private StackPane rootLayout;
-    private VBox connectionLayer;
+    private ConnectPanel connectionLayer;
     private BorderPane videoLayer;
     private Button disconnectBtn;
     private VBox rescuePanel;
@@ -131,72 +130,7 @@ public class App extends Application {
     }
 
     private void createConnectionLayer() {
-        connectionLayer = new VBox(20); 
-        connectionLayer.setAlignment(Pos.CENTER);
-        connectionLayer.setPadding(new Insets(40)); 
-
-        connectionLayer.setStyle(
-                "-fx-background-color: linear-gradient(to bottom right, #1a2a3a, #0d1a2a);" + 
-                "-fx-background-radius: 15;" + 
-                "-fx-border-color: #00BFFF;" + 
-                "-fx-border-width: 2;" +
-                "-fx-border-radius: 15;" +
-                "-fx-effect: dropshadow(gaussian, rgba(0,191,255,0.4), 20, 0, 0, 0);"
-        );
-        connectionLayer.setMaxSize(450, 350);
-
-        Label titleLabel = new Label("QUADROFLEET STATION - MODE 2 UDP");
-        titleLabel.setStyle("-fx-text-fill: #00BFFF; -fx-font-size: 24px; -fx-font-weight: bold; -fx-effect: dropshadow(gaussian, #00BFFF, 10, 0, 0, 0);");
-
-        Label ipLabel = new Label("DRONE IP ADDRESS");
-        ipLabel.setStyle("-fx-text-fill: #ADD8E6; -fx-font-size: 13px;");
-        TextField ipField = new TextField();
-        String currentIp = ConfigLoader.getInstance().getProperty("controller.stream.target.ip");
-        ipField.setText(currentIp != null ? currentIp : "10.253.0.2");
-        ipField.setPromptText("e.g., 10.253.0.2");
-        ipField.setStyle(
-                "-fx-control-inner-background: #0d1a2a;" +
-                "-fx-text-fill: #ADD8E6;" +
-                "-fx-prompt-text-fill: #607d8b;" + 
-                "-fx-border-color: #00BFFF; -fx-border-width: 1; -fx-border-radius: 5;" + 
-                "-fx-font-size: 14px;" +
-                "-fx-padding: 8px;"
-        );
-
-        Label portLabel = new Label("VIDEO: UDP (fixed)");
-        portLabel.setStyle("-fx-text-fill: #ADD8E6; -fx-font-size: 13px;"); 
-        TextField portField = new TextField();
-        portField.setText(String.valueOf(VideoRelayService.INTERNAL_PORT));
-        portField.setDisable(true); 
-        portField.setStyle(
-                "-fx-control-inner-background: #0d1a2a;" +
-                "-fx-text-fill: #888888;" +
-                "-fx-border-color: #444444; -fx-border-width: 1; -fx-border-radius: 5;" +
-                "-fx-font-size: 14px;" +
-                "-fx-padding: 8px;"
-        );
-
-        Button connectBtn = new Button("CONNECT");
-        connectBtn.setStyle(
-                "-fx-background-color: linear-gradient(to right, #00BFFF, #007ACC);" + 
-                "-fx-text-fill: white;" +
-                "-fx-font-size: 16px;" +
-                "-fx-font-weight: bold;" +
-                "-fx-border-radius: 8;" +
-                "-fx-background-radius: 8;" +
-                "-fx-padding: 10px 30px;" +
-                "-fx-cursor: hand;" +
-                "-fx-effect: dropshadow(gaussian, rgba(0,191,255,0.5), 15, 0, 0, 0);" 
-        );
-        connectBtn.setPrefWidth(220);
-        
-        connectBtn.setOnMouseEntered(e -> connectBtn.setStyle(connectBtn.getStyle() + "-fx-scale-y: 1.05; -fx-scale-x: 1.05;"));
-        connectBtn.setOnMouseExited(e -> connectBtn.setStyle(connectBtn.getStyle().replace("-fx-scale-y: 1.05; -fx-scale-x: 1.05;", "")));
-
-        // trimmed: a stray space made the station filter out every telemetry packet from the drone
-        connectBtn.setOnAction(e -> handleConnect(ipField.getText().trim()));
-
-        connectionLayer.getChildren().addAll(titleLabel, ipLabel, ipField, portLabel, portField, connectBtn);
+        connectionLayer = new ConnectPanel(this::handleConnect);
     }
 
     private void createDisconnectButton() {
@@ -278,6 +212,8 @@ public class App extends Application {
     private void handleDisconnect() {
         stopAllServices(); // !!! ВОТ ЗДЕСЬ ВАЖНО !!!
         connected = false;
+        com.quadrofleet.battery.BatteryService.getInstance().end();
+        connectionLayer.refresh();
         
         videoView.setImage(null);
         currentImage = null; 
@@ -509,6 +445,7 @@ public class App extends Application {
         com.quadrofleet.service.ConfigService.getInstance().setRunSDLEventLoop(false);
         stopAllServices();
         connected = false;
+        com.quadrofleet.battery.BatteryService.getInstance().close();
         if (webServerService != null) {
             webServerService.stop();
         }

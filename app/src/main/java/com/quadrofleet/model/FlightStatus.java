@@ -57,6 +57,8 @@ public class FlightStatus {
 
     // Battery
 
+    private volatile long batteryNanos;   // System.nanoTime() of the last battery frame, 0 = none
+
     private double voltage;
 
     private double current;
@@ -106,6 +108,7 @@ public class FlightStatus {
         setSnr(0);
         setGsmStatus("");
 
+        batteryNanos = 0;
         setVoltage(0);
         setCurrent(0);
         setFuel(0);
@@ -312,6 +315,16 @@ public class FlightStatus {
     public FlightStatus setAltHoldMode(boolean altHoldMode) {
         this.altHoldMode = altHoldMode;
         return this;
+    }
+
+    /** Call after setting the values of a battery frame. */
+    public void markBattery() {
+        batteryNanos = System.nanoTime();
+    }
+
+    /** System.nanoTime() of the last battery frame, 0 when there was none since the last flush. */
+    public long getBatteryNanos() {
+        return batteryNanos;
     }
 
     public double getVoltage() {
