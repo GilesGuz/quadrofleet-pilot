@@ -6,6 +6,9 @@ Type the battery's **rated mAh**, pick **LiPo or Li-ion**, and connect. `CELLS` 
 it picked, because a low 6S pack has the same voltage as a full 5S. The last values are filled in next time. Nothing
 else is remembered, so any computer gives the same result. Without the mAh you see volts per cell only.
 
+After a flight it shows what the last battery did: `Last battery: 6 min flown, 369 mAh used, 4.18 to 3.80 V/cell`. That is
+everything since the battery was plugged in, over as many hops as you like; the minutes are armed time.
+
 ## In flight
 
 ```

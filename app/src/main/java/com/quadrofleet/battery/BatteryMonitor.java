@@ -34,9 +34,17 @@ public final class BatteryMonitor {
     private boolean rechecked;
     private final ArrayDeque<double[]> window = new ArrayDeque<>();   // {ns, counted mAh}
     private String lastPack = "";
+    private double flownS, packStartVolts;             // for the summary: armed time, and resting volts when plugged in
+    private BatteryMonitor earlier;                    // the previous connection, until the first reading
 
     public BatteryMonitor(BatterySetup setup) {
+        this(setup, null);
+    }
+
+    /** @param earlier the connection before this one: the same battery may still be plugged in, or null */
+    public BatteryMonitor(BatterySetup setup, BatteryMonitor earlier) {
         this.setup = setup;
+        this.earlier = earlier;
         this.cell = new CellVoltage(setup.chemistry, setup.cells);
     }
 
@@ -72,6 +80,13 @@ public final class BatteryMonitor {
         if (first) {
             lastPack = packSummary();
             startPack(fcMah, sampleNs);
+            // the FC's counter carried on from where it was, so it is the same battery
+            if (earlier != null && earlier.lastFc >= 1 && fcMah >= earlier.lastFc) {
+                flownS = earlier.flownS;
+                packStartVolts = earlier.packStartVolts;
+                flown = earlier.flown;
+            }
+            earlier = null;
             gap = 0;
         }
         double counted = Math.max(0, fcMah - lastFc);
@@ -80,6 +95,7 @@ public final class BatteryMonitor {
         lastNs = sampleNs;
         if (amps > 0.05 || fcMah > firstFc) sensorSeen = true;
         sensorMissing = !sensorSeen && armed && (sampleNs - armedNs) / S > 15 || sensorMissing && !sensorSeen;
+        if (armed && wasArmed) flownS += gap;
         if (armed && (sampleNs - armedNs) / S > 10) flown = true;
         if (!armed) {
             restAmps = amps;
@@ -101,7 +117,7 @@ public final class BatteryMonitor {
         estimator = null;
         seedVolts = seedAmps = 0;
         seedCount = 0;
-        restingStart = 0;
+        restingStart = packStartVolts = flownS = 0;
         sensorSeen = sensorMissing = flown = false;
         disarmedNs = 0;
         rechecked = false;
@@ -117,6 +133,7 @@ public final class BatteryMonitor {
         boolean enough = seedCount >= 5 && (ns - firstNs) / S >= SEED_S;
         if (!enough && !armed) return;
         restingStart = seedVolts / seedCount / cell.cells();
+        if (packStartVolts == 0) packStartVolts = restingStart;
         if (setup.packMah > 0) {
             estimator = new ChargeEstimator(setup.chemistry, setup.packMah, restingStart, seedAmps / seedCount, armed);
         }
@@ -162,10 +179,12 @@ public final class BatteryMonitor {
         return Math.round(lastFc);
     }
 
-    /** What this pack used, for setting the current sensor against the charger; empty when it hasn't flown. */
+    /** What this battery did: for the connect screen, and to set the current sensor; empty when it hasn't flown. */
     public String packSummary() {
         if (!flown || lastFc < 1 || restVolts <= 0) return lastPack;
-        return String.format(Locale.US, "%d mAh counted, %.2f to %.2f V/cell", usedMah(), restingStart, armed ? cell.volts() : restVolts);
+        String time = flownS < 60 ? Math.round(flownS) + " s" : Math.round(flownS / 60) + " min";
+        return String.format(Locale.US, "%s flown, %d mAh used, %.2f to %.2f V/cell", time, usedMah(), packStartVolts,
+                armed ? cell.volts() : restVolts);
     }
 
     /** The line under the volts, for example "~68%  ~6 min"; empty when there is nothing to say. */

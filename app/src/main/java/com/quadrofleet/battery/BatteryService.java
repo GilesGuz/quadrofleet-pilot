@@ -22,6 +22,7 @@ public final class BatteryService {
         return t;
     });
     private BatteryMonitor monitor;
+    private BatteryMonitor earlier;
     private long lastSaveNs = System.nanoTime();
     private Properties saved;
 
@@ -50,7 +51,7 @@ public final class BatteryService {
 
     /** A new connection, with what is in {@link #setup()} now. */
     public void begin() {
-        monitor = new BatteryMonitor(setup);
+        monitor = new BatteryMonitor(setup, earlier);
         save();
     }
 
@@ -69,6 +70,7 @@ public final class BatteryService {
     /** The session is over. */
     public void end() {
         save();
+        earlier = monitor;
         monitor = new BatteryMonitor(setup);
     }
 
